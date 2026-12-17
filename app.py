@@ -22,7 +22,8 @@ Built around a quantitative top-down asset revesting workflow:
   7. Dividends
   8. Value
   9. Growth
-4. Signal-gated rotation eligibility, 20/50 & 50/200 crossovers, and yield context.
+4. Signal-gated rotation eligibility, 20/50 & 50/200 crossovers, yield,
+   and estimated total return (income + lookback price change).
 
 Persistent state and scan universes are maintained via `config.json`.
 """
@@ -256,6 +257,43 @@ def fetch_30d_yields(tickers):
     return yields_map
 
 
+def _parse_yield_pct(yield_str):
+    """Converts '4.85%' into float 4.85, or 0.0 if unavailable."""
+    if not yield_str or yield_str == "—":
+        return 0.0
+    try:
+        return float(str(yield_str).replace("%", "").strip())
+    except ValueError:
+        return 0.0
+
+
+def compute_est_total_return(p_series, yield_str, lookback_days=63, mode="period"):
+    """
+    Estimates total return (%) = Yield component + Price return component.
+    mode='period' -> prorates yield to `lookback_days` and adds `lookback_days` price return.
+    mode='annualized' -> uses annual yield % + annualized price return over `lookback_days`.
+    """
+    if p_series is None or len(p_series) <= lookback_days:
+        return "—"
+
+    start_p = float(p_series.iloc[-lookback_days - 1])
+    end_p = float(p_series.iloc[-1])
+    if start_p <= 0:
+        return "—"
+
+    price_ret_pct = ((end_p - start_p) / start_p) * 100.0
+    annual_yield_pct = _parse_yield_pct(yield_str)
+
+    if mode == "annualized":
+        annual_price_pct = price_ret_pct * (252.0 / float(lookback_days))
+        est_pct = annual_yield_pct + annual_price_pct
+        return f"{est_pct:+.2f}%"
+
+    period_yield_pct = annual_yield_pct * (float(lookback_days) / 252.0)
+    est_pct = period_yield_pct + price_ret_pct
+    return f"{est_pct:+.2f}%"
+
+
 def evaluate_macro_gauge_weekly(
     weekly_prices, benchmark_ticker, vix_level, vix_threshold=22.0
 ):
@@ -434,6 +472,8 @@ def evaluate_rotation_asset(
     clo_vs_ig_signal,
     xly_xlp_signal,
     sphb_splv_signal,
+    lookback_days=63,
+    return_mode="period",
 ):
     """Audits one of the 9 rotation asset classes."""
     priority = int(info.get("priority", 99))
@@ -448,6 +488,7 @@ def evaluate_rotation_asset(
             "Ticker": ticker,
             "Name": name,
             "30 Day Yield": yield_30d,
+            "Est. Total Return": "—",
             "Signal Gate": "N/A",
             "Price": "—",
             "20 EMA": "—",
@@ -466,6 +507,7 @@ def evaluate_rotation_asset(
             "Ticker": ticker,
             "Name": name,
             "30 Day Yield": yield_30d,
+            "Est. Total Return": "—",
             "Signal Gate": "N/A",
             "Price": "—",
             "20 EMA": "—",
@@ -479,6 +521,9 @@ def evaluate_rotation_asset(
     curr_price = float(p_series.iloc[-1])
     ema20_str, sma50_str, sma200_str, cross_20_50, cross_50_200 = (
         compute_moving_averages_and_crossovers(p_series, lookback_window=5)
+    )
+    est_total_return = compute_est_total_return(
+        p_series, yield_30d, lookback_days=lookback_days, mode=return_mode
     )
 
     safe_to_rotate, gate_reason = is_safe_for_asset_class(
@@ -499,6 +544,7 @@ def evaluate_rotation_asset(
         "Ticker": ticker,
         "Name": name,
         "30 Day Yield": yield_30d,
+        "Est. Total Return": est_total_return,
         "Signal Gate": gate_badge,
         "Price": f"${curr_price:.2f}",
         "20 EMA": ema20_str,
@@ -783,6 +829,12 @@ def main():
 
     # 3. Top-Down Asset Class Rotation Queue (1 to 9)
     st.subheader("3. Asset Class Rotation Queue (Ordered 1–9 Top-Down)")
+    basis_choice = st.selectbox(
+        "Est. Total Return Basis:",
+        ["Period (Lookback)", "Annualized Run-Rate"],
+        index=0,
+    )
+    return_mode = "annualized" if "Annualized" in basis_choice else "period"
 
     results = []
     for ticker, info in watchlist_universe.items():
@@ -798,6 +850,8 @@ def main():
             clo_vs_ig["signal"],
             xly_xlp["signal"],
             sphb_splv["signal"],
+            lookback_days=lookback,
+            return_mode=return_mode,
         )
         results.append(res)
 
@@ -807,8 +861,8 @@ def main():
 
     cols = [
         "Priority", "Asset Class", "Ticker", "Name", "30 Day Yield",
-        "Signal Gate", "Price", "20 EMA", "50 SMA", "200 SMA",
-        "20/50 Crossover", "50/200 Crossover", "Reason",
+        "Est. Total Return", "Signal Gate", "Price", "20 EMA", "50 SMA",
+        "200 SMA", "20/50 Crossover", "50/200 Crossover", "Reason",
     ]
     df_results = df_results[[c for c in cols if c in df_results.columns]].reset_index(drop=True)
 
