@@ -4,7 +4,7 @@ Manage Portfolio (MP) - Institutional Flow & Asset Revesting Dashboard
 Framework: Python 3.11 + Streamlit
 Built around a quantitative top-down asset revesting workflow:
 1. Macro Market Gauges (SPY, QQQ, DIA, ^VIX) evaluated on WEEKLY trends
-   (10-week EMA + slope) → three-state regime (RISK-ON / CAUTION / RISK-OFF)
+   (10-week EMA + slope) -> three-state regime (RISK-ON / CAUTION / RISK-OFF)
 2. Institutional Flow & Intermarket Ratio Engine:
   - Equal-Weighted vs Cap-Weighted (RSP/SPY)
   - Risk Appetite (XLY/XLP)
@@ -21,7 +21,7 @@ Built around a quantitative top-down asset revesting workflow:
   7. Dividends
   8. Value
   9. Growth
-4. Asset-Class-Specific Whipsaw Filters & Daily 20 EMA Trailing Stops.
+4. Signal-gated rotation eligibility based on macro & intermarket flow.
 
 Persistent state and scan universes are maintained via `config.json`.
 """
@@ -237,16 +237,16 @@ def evaluate_macro_gauge_weekly(
     """
     Three-state weekly regime for low-turnover decision making.
 
-    RISK-ON  🟢 : Price > 10-wk EMA  AND  10-wk EMA is rising
-    CAUTION  🟡 : Price > 10-wk EMA  but EMA is flat/falling  OR  price is close to EMA
-    RISK-OFF 🔴 : Price < 10-wk EMA   (or VIX is elevated)
+    RISK-ON  : Price > 10-wk EMA  AND  10-wk EMA is rising
+    CAUTION  : Price > 10-wk EMA  but EMA is flat/falling  OR  price is close to EMA
+    RISK-OFF : Price < 10-wk EMA   (or VIX is elevated)
     """
     if weekly_prices.empty or benchmark_ticker not in weekly_prices.columns:
-        return "RISK-OFF 🔴", 0.0, 0.0, 0.0
+        return "RISK-OFF", 0.0, 0.0, 0.0
 
     w_series = weekly_prices[benchmark_ticker].dropna()
     if len(w_series) < 12:
-        return "RISK-OFF 🔴", 0.0, 0.0, 0.0
+        return "RISK-OFF", 0.0, 0.0, 0.0
 
     curr_price = float(w_series.iloc[-1])
     ema10_series = w_series.ewm(span=10, adjust=False).mean()
@@ -256,13 +256,13 @@ def evaluate_macro_gauge_weekly(
     dist_pct = abs(curr_price - ema10) / ema10 * 100.0 if ema10 != 0 else 0.0
 
     if vix_level >= vix_threshold:
-        status = "RISK-OFF 🔴"
+        status = "RISK-OFF"
     elif curr_price < ema10:
-        status = "RISK-OFF 🔴"
+        status = "RISK-OFF"
     elif curr_price >= ema10 and ema10 > prev_ema10 and dist_pct > 0.8:
-        status = "RISK-ON 🟢"
+        status = "RISK-ON"
     else:
-        status = "CAUTION 🟡"
+        status = "CAUTION"
 
     return status, curr_price, ema10, prev_ema10
 
@@ -286,7 +286,7 @@ def evaluate_ratio_pair(daily_prices, num_ticker, den_ticker, lookback=20):
     roc_20 = ((curr_ratio - prev_ratio) / prev_ratio) * 100.0 if prev_ratio != 0 else 0.0
 
     ema20 = float(ratio_series.ewm(span=20, adjust=False).mean().iloc[-1])
-    signal = "BULLISH 🟢" if curr_ratio >= ema20 else "BEARISH 🔴"
+    signal = "BULLISH" if curr_ratio >= ema20 else "BEARISH"
 
     return {
         "ratio": round(curr_ratio, 4),
@@ -300,34 +300,33 @@ def is_safe_for_asset_class(
 ):
     """
     Determines whether Section 2 / macro signals clear an asset class
-    for rotation once its own trend/filter criteria are met.
+    for rotation.
     """
     gate = info.get("min_regime", "ANY")
     credit_ok = "BULLISH" in hyg_tlt_signal
     risk_appetite_ok = ("BULLISH" in xly_xlp_signal) or ("BULLISH" in sphb_splv_signal)
-
     risk_off_count = sum(1 for s in macro_statuses.values() if "RISK-OFF" in s)
 
     if gate == "ANY":
-        return True, "Defensive / hedge bucket available across regimes"
+        return True, "Defensive / hedge bucket cleared across regimes"
 
     if gate == "CREDIT_OK":
         if vix_risk_off:
-            return False, "VIX elevated — hold off adding corporate credit"
+            return False, "VIX elevated — wait before rotating into corporate credit"
         if not credit_ok:
             return False, "HYG/TLT bearish — wait for credit appetite confirmation"
         return True, "Credit signal (HYG/TLT) supportive"
 
     if gate == "EQUITY_CAUTIOUS":
         if vix_risk_off or risk_off_count >= 2:
-            return False, "Macro / VIX risk-off — stay in T-bills, CLOs, or Treasuries"
+            return False, "Macro / VIX risk-off — stay in higher-priority defensive buckets"
         return True, "Macro regime permits selective defensive/value equity rotation"
 
     if gate == "EQUITY_RISK_ON":
         bench = info.get("benchmark", "QQQ")
         bench_ok = "RISK-ON" in macro_statuses.get(bench, "")
         if vix_risk_off or risk_off_count >= 1:
-            return False, "Macro/VIX not risk-on — keep Growth on hold"
+            return False, "Macro/VIX not risk-on — keep Growth gated"
         if not (bench_ok and credit_ok and risk_appetite_ok):
             return False, "Awaiting full confirmation from benchmark, credit, and risk appetite"
         return True, f"Full risk-on alignment ({bench}, credit, and risk appetite)"
@@ -339,15 +338,13 @@ def evaluate_rotation_asset(
     ticker,
     info,
     daily_prices,
-    daily_vols,
-    asset_profiles,
     macro_statuses,
     vix_risk_off,
     hyg_tlt_signal,
     xly_xlp_signal,
     sphb_splv_signal,
 ):
-    """Audits one of the 9 rotation asset classes in priority order."""
+    """Audits one of the 9 rotation asset classes using only the Signal Gate."""
     priority = int(info.get("priority", 99))
     asset_class = str(info.get("asset_class", info.get("name", ticker)))
 
@@ -360,8 +357,6 @@ def evaluate_rotation_asset(
             "Signal Gate": "N/A",
             "Price": "—",
             "20 EMA": "—",
-            "Status": "UNKNOWN",
-            "Action": "No Data",
             "Reason": "Ticker data unavailable",
         }
 
@@ -375,31 +370,11 @@ def evaluate_rotation_asset(
             "Signal Gate": "N/A",
             "Price": "—",
             "20 EMA": "—",
-            "Status": "UNKNOWN",
-            "Action": "No Data",
             "Reason": "Empty price series",
         }
 
-    v_series = (
-        daily_vols[ticker].dropna()
-        if not daily_vols.empty and ticker in daily_vols.columns
-        else None
-    )
-
     curr_price = float(p_series.iloc[-1])
     ema20 = float(p_series.ewm(span=20, adjust=False).mean().iloc[-1])
-    sma50 = (
-        float(p_series.rolling(window=50).mean().iloc[-1])
-        if len(p_series) >= 50
-        else curr_price
-    )
-
-    profile_key = info.get("profile", "Core")
-    profile_params = asset_profiles.get(
-        profile_key, asset_profiles.get("Core", {})
-    )
-    max_dist_pct = float(profile_params.get("max_dist_50sma_pct", 7.0))
-    rvol_thresh = float(profile_params.get("rvol_threshold", 1.1))
 
     safe_to_rotate, gate_reason = is_safe_for_asset_class(
         info,
@@ -409,61 +384,7 @@ def evaluate_rotation_asset(
         xly_xlp_signal,
         sphb_splv_signal,
     )
-    gate_badge = "SAFE TO ROTATE 🟢" if safe_to_rotate else "WAIT / GATED ⏸️"
-
-    if not safe_to_rotate:
-        return {
-            "Priority": priority,
-            "Asset Class": asset_class,
-            "Ticker": ticker,
-            "Name": info.get("name", ticker),
-            "Signal Gate": gate_badge,
-            "Price": f"${curr_price:.2f}",
-            "20 EMA": f"${ema20:.2f}",
-            "Status": "WAIT ⏸️",
-            "Action": "Hold Higher-Priority Safe Buckets",
-            "Reason": gate_reason,
-        }
-
-    if curr_price < ema20:
-        return {
-            "Priority": priority,
-            "Asset Class": asset_class,
-            "Ticker": ticker,
-            "Name": info.get("name", ticker),
-            "Signal Gate": gate_badge,
-            "Price": f"${curr_price:.2f}",
-            "20 EMA": f"${ema20:.2f}",
-            "Status": "SELL 🔴",
-            "Action": "Below 20 EMA — Skip / Trim",
-            "Reason": "Price below daily 20 EMA trailing filter",
-        }
-
-    reasons = [gate_reason]
-    is_hold = False
-
-    if sma50 != 0:
-        dist_from_50 = ((curr_price - sma50) / sma50) * 100.0
-        if dist_from_50 > max_dist_pct:
-            is_hold = True
-            reasons.append(
-                f"Extended ({dist_from_50:.1f}% > {max_dist_pct}% vs 50 SMA)"
-            )
-
-    if v_series is not None and len(v_series) >= 20 and profile_key != "Defensive":
-        recent_vol = float(v_series.iloc[-1])
-        vol_20_avg = float(v_series.tail(20).mean())
-        rvol = recent_vol / vol_20_avg if vol_20_avg > 0 else 1.0
-        if rvol < rvol_thresh:
-            is_hold = True
-            reasons.append(f"Low RVOL ({rvol:.2f}x < {rvol_thresh}x)")
-
-    if is_hold:
-        status_label = "HOLD 🟡"
-        action = "Scale In Slowly / Await Pullback"
-    else:
-        status_label = "ROTATE IN 🟢"
-        action = "Eligible for Rotation"
+    gate_badge = "SAFE TO ROTATE" if safe_to_rotate else "WAIT / GATED"
 
     return {
         "Priority": priority,
@@ -473,9 +394,7 @@ def evaluate_rotation_asset(
         "Signal Gate": gate_badge,
         "Price": f"${curr_price:.2f}",
         "20 EMA": f"${ema20:.2f}",
-        "Status": status_label,
-        "Action": action,
-        "Reason": "; ".join(reasons),
+        "Reason": gate_reason,
     }
 
 
@@ -513,7 +432,7 @@ def get_allocation_guidance(macro_statuses, vix_risk_off, credit_signal):
 
 def main():
     st.set_page_config(page_title="Manage Portfolio (MP)", layout="wide")
-    st.title("📈 Manage Portfolio (MP) — Asset Revesting Dashboard")
+    st.title("Manage Portfolio (MP) — Asset Revesting Dashboard")
 
     config = load_config()
     w_params = config["whipsaw_params"]
@@ -521,7 +440,7 @@ def main():
     watchlist_universe = config["watchlist_universe"]
 
     # Sidebar controls
-    st.sidebar.header("⚙️ Institutional Risk & VIX Thresholds")
+    st.sidebar.header("Institutional Risk & VIX Thresholds")
     vix_thresh = st.sidebar.slider(
         "VIX Risk Threshold",
         15.0,
@@ -537,7 +456,7 @@ def main():
         1,
     )
 
-    if st.sidebar.button("🔄 Reset Config & Refresh Data"):
+    if st.sidebar.button("Reset Config & Refresh Data"):
         if os.path.exists(CONFIG_FILE):
             try:
                 os.remove(CONFIG_FILE)
@@ -547,7 +466,7 @@ def main():
         st.rerun()
 
     st.sidebar.markdown("---")
-    st.sidebar.header("🛡️ Asset-Class Profile Thresholds")
+    st.sidebar.header("Asset-Class Profile Thresholds")
 
     updated_profiles = {}
     for profile_name, p_vals in asset_profiles.items():
@@ -583,7 +502,7 @@ def main():
 
     all_tickers = list(watchlist_universe.keys())
     with st.spinner("Fetching market data..."):
-        daily_prices, daily_vols, weekly_prices = fetch_market_data(all_tickers)
+        daily_prices, _, weekly_prices = fetch_market_data(all_tickers)
 
     if daily_prices.empty:
         st.warning(
@@ -624,7 +543,7 @@ def main():
             delta_color="off" if not vix_risk_off else "inverse",
         )
         st.markdown(
-            f"**VIX Trigger:** `{'SPIKE >= ' + str(vix_thresh) + ' → SIDELINES' if vix_risk_off else 'Normal Range'}`"
+            f"**VIX Trigger:** `{'SPIKE >= ' + str(vix_thresh) + ' -> SIDELINES' if vix_risk_off else 'Normal Range'}`"
         )
 
     with col_spy:
@@ -714,7 +633,7 @@ def main():
         macro_statuses, vix_risk_off, hyg_tlt["signal"]
     )
 
-    st.subheader("🎯 Conservative Allocation Guidance (Weekly)")
+    st.subheader("Conservative Allocation Guidance (Weekly)")
     guide_col1, guide_col2, guide_col3 = st.columns(3)
     with guide_col1:
         st.metric("Suggested Equity Target", equity_target)
@@ -729,7 +648,7 @@ def main():
     st.subheader("3. Asset Class Rotation Queue (Ordered 1–9 Top-Down)")
     sort_mode = st.radio(
         "Display Order:",
-        ["Rotation Priority (1 → 9)", "Momentum (%) (High → Low)"],
+        ["Rotation Priority (1 -> 9)", "Momentum (%) (High -> Low)"],
         horizontal=True,
     )
 
@@ -739,8 +658,6 @@ def main():
             ticker,
             info,
             daily_prices,
-            daily_vols,
-            updated_profiles,
             macro_statuses,
             vix_risk_off,
             hyg_tlt["signal"],
@@ -763,29 +680,26 @@ def main():
 
     df_results = pd.DataFrame(results)
 
-    if sort_mode == "Momentum (%) (High → Low)" and "Momentum (%)" in df_results.columns:
+    if sort_mode == "Momentum (%) (High -> Low)" and "Momentum (%)" in df_results.columns:
         df_results = df_results.sort_values(by="Momentum (%)", ascending=False)
     elif "Priority" in df_results.columns:
         df_results = df_results.sort_values(by="Priority", ascending=True)
 
     cols = [
         "Priority", "Asset Class", "Ticker", "Name", "Signal Gate",
-        "Price", "20 EMA", "Momentum (%)", "Status", "Action", "Reason",
+        "Price", "20 EMA", "Momentum (%)", "Reason",
     ]
     df_results = df_results[[c for c in cols if c in df_results.columns]].reset_index(drop=True)
 
-    def style_status(val):
+    def style_signal_gate(val):
         text = str(val)
-        if "ROTATE IN" in text or "SAFE TO ROTATE" in text:
+        if "SAFE TO ROTATE" in text:
             return "background-color: #d4edda; color: #155724; font-weight: bold;"
-        if "HOLD" in text or "WAIT" in text:
+        if "WAIT" in text:
             return "background-color: #fff3cd; color: #856404; font-weight: bold;"
-        if "SELL" in text:
-            return "background-color: #f8d7da; color: #721c24; font-weight: bold;"
         return ""
 
-    subset_cols = [c for c in ["Signal Gate", "Status"] if c in df_results.columns]
-    styled_df = df_results.style.map(style_status, subset=subset_cols)
+    styled_df = df_results.style.map(style_signal_gate, subset=["Signal Gate"])
     st.dataframe(styled_df, use_container_width=True, hide_index=True)
 
 
