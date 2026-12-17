@@ -11,6 +11,7 @@ Built around a quantitative top-down asset revesting workflow:
   - High-Beta vs Low-Vol (SPHB/SPLV)
   - Monetary Hedge (IAU/TLT)
   - Credit Risk Appetite (HYG/TLT)
+  - IG Credit Spread Proxy (LQD/IEF) & CLO vs. IG Relative Spread (JAAA/LQD)
 3. Asset Class Rotation Queue (Ordered 1-9 Top-Down):
   1. Short-term t-bills
   2. Collateralized Loan Obligations
@@ -211,7 +212,7 @@ def fetch_market_data(tickers):
                 + [
                     "SPY", "QQQ", "DIA", "^VIX",
                     "RSP", "XLY", "XLP", "SPHB", "SPLV",
-                    "IWM", "IAU", "TLT", "HYG",
+                    "IWM", "IAU", "TLT", "HYG", "IEF",
                 ]
             )
         )
@@ -247,7 +248,6 @@ def fetch_30d_yields(tickers):
 
             if raw_yield is not None and float(raw_yield) > 0:
                 val = float(raw_yield)
-                # Normalize if yfinance returns percentage (e.g., 4.5) vs decimal (e.g., 0.045)
                 pct = val * 100.0 if val <= 0.35 else val
                 formatted = f"{pct:.2f}%"
         except Exception:
@@ -344,9 +344,7 @@ def _detect_pair_crossover(fast_series, slow_series, lookback_window=5):
 
 
 def compute_moving_averages_and_crossovers(p_series, lookback_window=5):
-    """
-    Computes 20 EMA, 50 SMA, 200 SMA, 20/50 crossover, and 50/200 crossover.
-    """
+    """Computes 20 EMA, 50 SMA, 200 SMA, 20/50 crossover, and 50/200 crossover."""
     ema20_val = float(p_series.ewm(span=20, adjust=False).mean().iloc[-1])
     ema20_str = f"${ema20_val:.2f}"
 
@@ -372,23 +370,40 @@ def compute_moving_averages_and_crossovers(p_series, lookback_window=5):
 
 
 def is_safe_for_asset_class(
-    info, macro_statuses, vix_risk_off, hyg_tlt_signal, xly_xlp_signal, sphb_splv_signal
+    info,
+    macro_statuses,
+    vix_risk_off,
+    hyg_tlt_signal,
+    ig_spread_signal,
+    clo_vs_ig_signal,
+    xly_xlp_signal,
+    sphb_splv_signal,
 ):
     """Determines whether Section 2 / macro signals clear an asset class for rotation."""
     gate = info.get("min_regime", "ANY")
-    credit_ok = "BULLISH" in hyg_tlt_signal
+    asset_class = info.get("asset_class", "")
+    credit_ok = ("BULLISH" in hyg_tlt_signal) and ("BULLISH" in ig_spread_signal)
     risk_appetite_ok = ("BULLISH" in xly_xlp_signal) or ("BULLISH" in sphb_splv_signal)
     risk_off_count = sum(1 for s in macro_statuses.values() if "RISK-OFF" in s)
 
     if gate == "ANY":
+        if "Collateralized Loan Obligations" in asset_class:
+            clo_note = (
+                "JAAA/LQD bullish (favors floating-rate CLOs over IG credit)"
+                if "BULLISH" in clo_vs_ig_signal
+                else "JAAA/LQD bearish (IG credit holding up vs CLOs)"
+            )
+            return True, f"Defensive bucket cleared; {clo_note}"
         return True, "Defensive / hedge bucket cleared across regimes"
 
     if gate == "CREDIT_OK":
         if vix_risk_off:
             return False, "VIX elevated — wait before rotating into corporate credit"
-        if not credit_ok:
-            return False, "HYG/TLT bearish — wait for credit appetite confirmation"
-        return True, "Credit signal (HYG/TLT) supportive"
+        if "BULLISH" not in ig_spread_signal:
+            return False, "LQD/IEF bearish — IG credit spreads widening/underperforming Treasuries"
+        if "BULLISH" not in hyg_tlt_signal:
+            return False, "HYG/TLT bearish — wait for broader credit appetite confirmation"
+        return True, "Credit spreads supportive (LQD/IEF and HYG/TLT both bullish)"
 
     if gate == "EQUITY_CAUTIOUS":
         if vix_risk_off or risk_off_count >= 2:
@@ -415,6 +430,8 @@ def evaluate_rotation_asset(
     macro_statuses,
     vix_risk_off,
     hyg_tlt_signal,
+    ig_spread_signal,
+    clo_vs_ig_signal,
     xly_xlp_signal,
     sphb_splv_signal,
 ):
@@ -469,6 +486,8 @@ def evaluate_rotation_asset(
         macro_statuses,
         vix_risk_off,
         hyg_tlt_signal,
+        ig_spread_signal,
+        clo_vs_ig_signal,
         xly_xlp_signal,
         sphb_splv_signal,
     )
@@ -491,12 +510,12 @@ def evaluate_rotation_asset(
     }
 
 
-def get_allocation_guidance(macro_statuses, vix_risk_off, credit_signal):
+def get_allocation_guidance(macro_statuses, vix_risk_off, credit_signal, ig_spread_signal):
     """Conservative retired-investor allocation guidance."""
     risk_off_count = sum(1 for s in macro_statuses.values() if "RISK-OFF" in s)
     caution_count = sum(1 for s in macro_statuses.values() if "CAUTION" in s)
     risk_on_count = sum(1 for s in macro_statuses.values() if "RISK-ON" in s)
-    credit_bearish = "BEARISH" in credit_signal
+    credit_bearish = ("BEARISH" in credit_signal) or ("BEARISH" in ig_spread_signal)
 
     if vix_risk_off or risk_off_count >= 2:
         return (
@@ -508,7 +527,7 @@ def get_allocation_guidance(macro_statuses, vix_risk_off, credit_signal):
         return (
             "50–60%",
             "Cautious / Transitional",
-            "Step down the priority list into Corporate Credit, Metals, Dividends, and Value as signals clear.",
+            "Step down the priority list into Corporate Credit (when spreads clear), Metals, Dividends, and Value as signals clear.",
         )
     if risk_on_count >= 2 and not credit_bearish:
         return (
@@ -680,6 +699,8 @@ def main():
     sphb_splv = evaluate_ratio_pair(daily_prices, "SPHB", "SPLV")
     iau_tlt = evaluate_ratio_pair(daily_prices, "IAU", "TLT")
     hyg_tlt = evaluate_ratio_pair(daily_prices, "HYG", "TLT")
+    ig_spread = evaluate_ratio_pair(daily_prices, "LQD", "IEF")
+    clo_vs_ig = evaluate_ratio_pair(daily_prices, "JAAA", "LQD")
 
     with col1:
         st.metric(
@@ -721,11 +742,32 @@ def main():
         )
         st.markdown(f"**Flow:** `{hyg_tlt['signal']}`  \n*(High-Yield vs Treasuries)*")
 
+    st.markdown("#### Credit Spread Indicators")
+    sc1, sc2 = st.columns(2)
+    with sc1:
+        st.metric(
+            label="IG Credit Spread Proxy (LQD / IEF)",
+            value=f"{ig_spread['ratio']}",
+            delta=f"20D ROC: {ig_spread['roc_20']}%",
+        )
+        st.markdown(
+            f"**Spread Signal:** `{ig_spread['signal']}`  \n*(IG Corporate vs 7-10Y Treasuries)*"
+        )
+    with sc2:
+        st.metric(
+            label="CLO vs. IG Credit (JAAA / LQD)",
+            value=f"{clo_vs_ig['ratio']}",
+            delta=f"20D ROC: {clo_vs_ig['roc_20']}%",
+        )
+        st.markdown(
+            f"**Relative Signal:** `{clo_vs_ig['signal']}`  \n*(AAA CLO vs IG Corporate)*"
+        )
+
     st.markdown("---")
 
     # Allocation Guidance
     equity_target, stance, note = get_allocation_guidance(
-        macro_statuses, vix_risk_off, hyg_tlt["signal"]
+        macro_statuses, vix_risk_off, hyg_tlt["signal"], ig_spread["signal"]
     )
 
     st.subheader("Conservative Allocation Guidance (Weekly)")
@@ -752,6 +794,8 @@ def main():
             macro_statuses,
             vix_risk_off,
             hyg_tlt["signal"],
+            ig_spread["signal"],
+            clo_vs_ig["signal"],
             xly_xlp["signal"],
             sphb_splv["signal"],
         )
