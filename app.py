@@ -21,7 +21,7 @@ Built around a quantitative top-down asset revesting workflow:
   7. Dividends
   8. Value
   9. Growth
-4. Signal-gated rotation eligibility based on macro & intermarket flow.
+4. Signal-gated rotation eligibility, 50/200 SMA crossovers, and trend context.
 
 Persistent state and scan universes are maintained via `config.json`.
 """
@@ -218,7 +218,7 @@ def fetch_market_data(tickers):
     )
 
     d_data = yf.download(
-        all_tickers, period="1y", interval="1d", auto_adjust=True, progress=False
+        all_tickers, period="2y", interval="1d", auto_adjust=True, progress=False
     )
     w_data = yf.download(
         all_tickers, period="2y", interval="1wk", auto_adjust=True, progress=False
@@ -235,18 +235,14 @@ def evaluate_macro_gauge_weekly(
     weekly_prices, benchmark_ticker, vix_level, vix_threshold=22.0
 ):
     """
-    Three-state weekly regime for low-turnover decision making.
-
-    RISK-ON  : Price > 10-wk EMA  AND  10-wk EMA is rising
-    CAUTION  : Price > 10-wk EMA  but EMA is flat/falling  OR  price is close to EMA
-    RISK-OFF : Price < 10-wk EMA   (or VIX is elevated)
+    Three-state weekly regime with Red/Green dot indicators.
     """
     if weekly_prices.empty or benchmark_ticker not in weekly_prices.columns:
-        return "RISK-OFF", 0.0, 0.0, 0.0
+        return "RISK-OFF 🔴", 0.0, 0.0, 0.0
 
     w_series = weekly_prices[benchmark_ticker].dropna()
     if len(w_series) < 12:
-        return "RISK-OFF", 0.0, 0.0, 0.0
+        return "RISK-OFF 🔴", 0.0, 0.0, 0.0
 
     curr_price = float(w_series.iloc[-1])
     ema10_series = w_series.ewm(span=10, adjust=False).mean()
@@ -256,29 +252,29 @@ def evaluate_macro_gauge_weekly(
     dist_pct = abs(curr_price - ema10) / ema10 * 100.0 if ema10 != 0 else 0.0
 
     if vix_level >= vix_threshold:
-        status = "RISK-OFF"
+        status = "RISK-OFF 🔴"
     elif curr_price < ema10:
-        status = "RISK-OFF"
+        status = "RISK-OFF 🔴"
     elif curr_price >= ema10 and ema10 > prev_ema10 and dist_pct > 0.8:
-        status = "RISK-ON"
+        status = "RISK-ON 🟢"
     else:
-        status = "CAUTION"
+        status = "CAUTION 🔴"
 
     return status, curr_price, ema10, prev_ema10
 
 
 def evaluate_ratio_pair(daily_prices, num_ticker, den_ticker, lookback=20):
-    """Evaluates an intermarket ratio pair (Numerator / Denominator)."""
+    """Evaluates an intermarket ratio pair with Red/Green dot indicator."""
     if (
         daily_prices.empty
         or num_ticker not in daily_prices.columns
         or den_ticker not in daily_prices.columns
     ):
-        return {"ratio": 0.0, "roc_20": 0.0, "signal": "N/A"}
+        return {"ratio": 0.0, "roc_20": 0.0, "signal": "BEARISH 🔴"}
 
     pair_df = daily_prices[[num_ticker, den_ticker]].dropna()
     if len(pair_df) < lookback + 5:
-        return {"ratio": 0.0, "roc_20": 0.0, "signal": "N/A"}
+        return {"ratio": 0.0, "roc_20": 0.0, "signal": "BEARISH 🔴"}
 
     ratio_series = pair_df[num_ticker] / pair_df[den_ticker]
     curr_ratio = float(ratio_series.iloc[-1])
@@ -286,13 +282,66 @@ def evaluate_ratio_pair(daily_prices, num_ticker, den_ticker, lookback=20):
     roc_20 = ((curr_ratio - prev_ratio) / prev_ratio) * 100.0 if prev_ratio != 0 else 0.0
 
     ema20 = float(ratio_series.ewm(span=20, adjust=False).mean().iloc[-1])
-    signal = "BULLISH" if curr_ratio >= ema20 else "BEARISH"
+    signal = "BULLISH 🟢" if curr_ratio >= ema20 else "BEARISH 🔴"
 
     return {
         "ratio": round(curr_ratio, 4),
         "roc_20": round(roc_20, 2),
         "signal": signal,
     }
+
+
+def detect_sma_crossover(p_series, lookback_window=5):
+    """
+    Computes 50-day and 200-day SMAs and detects crossovers between them.
+    Returns (sma50_str, sma200_str, crossover_label).
+    """
+    if len(p_series) < 50:
+        return "—", "—", "Insufficient History (<50d)"
+
+    sma50_series = p_series.rolling(window=50).mean()
+    sma50_curr = float(sma50_series.iloc[-1])
+    sma50_str = f"${sma50_curr:.2f}"
+
+    if len(p_series) < 200:
+        return sma50_str, "—", "Insufficient History (<200d)"
+
+    sma200_series = p_series.rolling(window=200).mean()
+    sma200_curr = float(sma200_series.iloc[-1])
+    sma200_str = f"${sma200_curr:.2f}"
+
+    diff = (sma50_series - sma200_series).dropna()
+    if len(diff) < 2:
+        state = "50 > 200 SMA" if sma50_curr > sma200_curr else "50 < 200 SMA"
+        return sma50_str, sma200_str, state
+
+    # Check if a crossover occurred on the latest bar or within recent bars
+    recent_diff = diff.tail(lookback_window + 1).values
+    golden_recent = False
+    death_recent = False
+
+    for i in range(1, len(recent_diff)):
+        prev_d = recent_diff[i - 1]
+        curr_d = recent_diff[i]
+        if prev_d <= 0 and curr_d > 0:
+            golden_recent = True
+        elif prev_d >= 0 and curr_d < 0:
+            death_recent = True
+
+    if diff.iloc[-2] <= 0 and diff.iloc[-1] > 0:
+        return sma50_str, sma200_str, "GOLDEN CROSS TODAY (50 crossed above 200)"
+    if diff.iloc[-2] >= 0 and diff.iloc[-1] < 0:
+        return sma50_str, sma200_str, "DEATH CROSS TODAY (50 crossed below 200)"
+    if golden_recent and diff.iloc[-1] > 0:
+        return sma50_str, sma200_str, f"Recent Golden Cross (within {lookback_window}d)"
+    if death_recent and diff.iloc[-1] < 0:
+        return sma50_str, sma200_str, f"Recent Death Cross (within {lookback_window}d)"
+
+    if sma50_curr > sma200_curr:
+        return sma50_str, sma200_str, "Above (50 SMA > 200 SMA)"
+    if sma50_curr < sma200_curr:
+        return sma50_str, sma200_str, "Below (50 SMA < 200 SMA)"
+    return sma50_str, sma200_str, "Equal (50 SMA == 200 SMA)"
 
 
 def is_safe_for_asset_class(
@@ -344,7 +393,7 @@ def evaluate_rotation_asset(
     xly_xlp_signal,
     sphb_splv_signal,
 ):
-    """Audits one of the 9 rotation asset classes using only the Signal Gate."""
+    """Audits one of the 9 rotation asset classes using Signal Gate + 50/200 SMA crossover."""
     priority = int(info.get("priority", 99))
     asset_class = str(info.get("asset_class", info.get("name", ticker)))
 
@@ -357,6 +406,9 @@ def evaluate_rotation_asset(
             "Signal Gate": "N/A",
             "Price": "—",
             "20 EMA": "—",
+            "50 SMA": "—",
+            "200 SMA": "—",
+            "50/200 Crossover": "N/A",
             "Reason": "Ticker data unavailable",
         }
 
@@ -370,11 +422,15 @@ def evaluate_rotation_asset(
             "Signal Gate": "N/A",
             "Price": "—",
             "20 EMA": "—",
+            "50 SMA": "—",
+            "200 SMA": "—",
+            "50/200 Crossover": "N/A",
             "Reason": "Empty price series",
         }
 
     curr_price = float(p_series.iloc[-1])
     ema20 = float(p_series.ewm(span=20, adjust=False).mean().iloc[-1])
+    sma50_str, sma200_str, crossover_label = detect_sma_crossover(p_series, lookback_window=5)
 
     safe_to_rotate, gate_reason = is_safe_for_asset_class(
         info,
@@ -394,6 +450,9 @@ def evaluate_rotation_asset(
         "Signal Gate": gate_badge,
         "Price": f"${curr_price:.2f}",
         "20 EMA": f"${ema20:.2f}",
+        "50 SMA": sma50_str,
+        "200 SMA": sma200_str,
+        "50/200 Crossover": crossover_label,
         "Reason": gate_reason,
     }
 
@@ -516,6 +575,7 @@ def main():
         else 15.0
     )
     vix_risk_off = vix_level >= vix_thresh
+    vix_dot = "🔴" if vix_risk_off else "🟢"
 
     # 1. Macro Environment Gauges
     st.subheader(
@@ -543,7 +603,7 @@ def main():
             delta_color="off" if not vix_risk_off else "inverse",
         )
         st.markdown(
-            f"**VIX Trigger:** `{'SPIKE >= ' + str(vix_thresh) + ' -> SIDELINES' if vix_risk_off else 'Normal Range'}`"
+            f"**Regime:** `{vix_dot} {'RISK-OFF' if vix_risk_off else 'RISK-ON'}`  \n*(Trigger: >= {vix_thresh})*"
         )
 
     with col_spy:
@@ -687,7 +747,8 @@ def main():
 
     cols = [
         "Priority", "Asset Class", "Ticker", "Name", "Signal Gate",
-        "Price", "20 EMA", "Momentum (%)", "Reason",
+        "Price", "20 EMA", "50 SMA", "200 SMA", "50/200 Crossover",
+        "Momentum (%)", "Reason",
     ]
     df_results = df_results[[c for c in cols if c in df_results.columns]].reset_index(drop=True)
 
