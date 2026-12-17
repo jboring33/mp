@@ -11,7 +11,7 @@ Built around a quantitative top-down asset revesting workflow:
   - High-Beta vs Low-Vol (SPHB/SPLV)
   - Monetary Hedge (IAU/TLT)
   - Credit Risk Appetite (HYG/TLT)
-3. Asset Class Rotation Universe (sorted by lookback Momentum %):
+3. Asset Class Rotation Queue (Ordered 1-9 Top-Down):
   1. Short-term t-bills
   2. Collateralized Loan Obligations
   3. Corporate Credit
@@ -34,6 +34,18 @@ import yfinance as yf
 
 CONFIG_FILE = "config.json"
 
+ROTATION_ORDER = [
+    "Short-term t-bills",
+    "Collateralized Loan Obligations",
+    "Corporate Credit",
+    "5-7 year t-bills",
+    "TIPS",
+    "Metals",
+    "Dividends",
+    "Value",
+    "Growth",
+]
+
 DEFAULT_CONFIG = {
     "whipsaw_params": {
         "vix_warning_level": 22.0,
@@ -47,58 +59,76 @@ DEFAULT_CONFIG = {
     },
     "watchlist_universe": {
         "SGOV": {
+            "priority": 1,
             "asset_class": "Short-term t-bills",
             "name": "iShares 0-3 Month Treasury",
             "benchmark": "INDEPENDENT",
             "profile": "Defensive",
+            "min_regime": "ANY",
         },
         "JAAA": {
+            "priority": 2,
             "asset_class": "Collateralized Loan Obligations",
             "name": "Janus Henderson AAA CLO",
             "benchmark": "INDEPENDENT",
             "profile": "Defensive",
+            "min_regime": "ANY",
         },
         "LQD": {
+            "priority": 3,
             "asset_class": "Corporate Credit",
             "name": "iShares Inv. Grade Corp Bond",
             "benchmark": "INDEPENDENT",
             "profile": "Core",
+            "min_regime": "CREDIT_OK",
         },
         "IEI": {
+            "priority": 4,
             "asset_class": "5-7 year t-bills",
             "name": "iShares 3-7 Year Treasury",
             "benchmark": "INDEPENDENT",
             "profile": "Defensive",
+            "min_regime": "ANY",
         },
         "TIP": {
+            "priority": 5,
             "asset_class": "TIPS",
             "name": "iShares TIPS Bond ETF",
             "benchmark": "INDEPENDENT",
             "profile": "Defensive",
+            "min_regime": "ANY",
         },
         "IAU": {
+            "priority": 6,
             "asset_class": "Metals",
             "name": "iShares Gold Trust",
             "benchmark": "INDEPENDENT",
             "profile": "Commodity",
+            "min_regime": "ANY",
         },
         "SCHD": {
+            "priority": 7,
             "asset_class": "Dividends",
             "name": "Schwab U.S. Dividend Equity",
             "benchmark": "SPY",
             "profile": "Core",
+            "min_regime": "EQUITY_CAUTIOUS",
         },
         "VTV": {
+            "priority": 8,
             "asset_class": "Value",
             "name": "Vanguard Value ETF",
             "benchmark": "SPY",
             "profile": "Core",
+            "min_regime": "EQUITY_CAUTIOUS",
         },
         "VUG": {
+            "priority": 9,
             "asset_class": "Growth",
             "name": "Vanguard Growth ETF",
             "benchmark": "QQQ",
             "profile": "High-Beta",
+            "min_regime": "EQUITY_RISK_ON",
         },
     },
 }
@@ -109,7 +139,13 @@ def load_config():
     if os.path.exists(CONFIG_FILE):
         try:
             with open(CONFIG_FILE, "r") as f:
-                return json.load(f)
+                loaded = json.load(f)
+            # Ensure only the 9 requested asset classes are used
+            valid_tickers = set(DEFAULT_CONFIG["watchlist_universe"].keys())
+            loaded_universe = loaded.get("watchlist_universe", {})
+            if set(loaded_universe.keys()) != valid_tickers:
+                loaded["watchlist_universe"] = DEFAULT_CONFIG["watchlist_universe"]
+            return loaded
         except Exception:
             return DEFAULT_CONFIG
     return DEFAULT_CONFIG
@@ -224,6 +260,47 @@ def evaluate_ratio_pair(daily_prices, num_ticker, den_ticker, lookback=20):
     }
 
 
+def is_safe_for_asset_class(
+    info, macro_statuses, vix_risk_off, hyg_tlt_signal, xly_xlp_signal, sphb_splv_signal
+):
+    """
+    Determines whether Section 2 / macro signals clear an asset class
+    for rotation once its own trend/filter criteria are met.
+    """
+    gate = info.get("min_regime", "ANY")
+    credit_ok = "BULLISH" in hyg_tlt_signal
+    risk_appetite_ok = ("BULLISH" in xly_xlp_signal) or ("BULLISH" in sphb_splv_signal)
+
+    risk_off_count = sum(1 for s in macro_statuses.values() if "RISK-OFF" in s)
+    risk_on_count = sum(1 for s in macro_statuses.values() if "RISK-ON" in s)
+
+    if gate == "ANY":
+        return True, "Defensive / hedge bucket available across regimes"
+
+    if gate == "CREDIT_OK":
+        if vix_risk_off:
+            return False, "VIX elevated — hold off adding corporate credit"
+        if not credit_ok:
+            return False, "HYG/TLT bearish — wait for credit appetite confirmation"
+        return True, "Credit signal (HYG/TLT) supportive"
+
+    if gate == "EQUITY_CAUTIOUS":
+        if vix_risk_off or risk_off_count >= 2:
+            return False, "Macro / VIX risk-off — stay in cash-like, T-bills, or CLOs"
+        return True, "Macro regime permits selective defensive/value equity rotation"
+
+    if gate == "EQUITY_RISK_ON":
+        bench = info.get("benchmark", "QQQ")
+        bench_ok = "RISK-ON" in macro_statuses.get(bench, "")
+        if vix_risk_off or risk_off_count >= 1:
+            return False, f"Macro/VIX not risk-on — keep Growth on hold"
+        if not (bench_ok and credit_ok and risk_appetite_ok):
+            return False, "Awaiting full confirmation from benchmark, credit, and risk appetite"
+        return True, f"Full risk-on alignment ({bench}, credit, and risk appetite)"
+
+    return True, "Signal check passed"
+
+
 def evaluate_rotation_asset(
     ticker,
     info,
@@ -232,17 +309,26 @@ def evaluate_rotation_asset(
     asset_profiles,
     macro_statuses,
     vix_risk_off,
+    hyg_tlt_signal,
+    xly_xlp_signal,
+    sphb_splv_signal,
 ):
-    """Audits an individual rotation asset class with asset-class-specific filters."""
+    """Audits one of the 9 rotation asset classes in priority order."""
+    priority = info.get("priority", 99)
     asset_class = info.get("asset_class", info["name"])
+
     if ticker not in daily_prices.columns:
         return {
+            "Priority": priority,
             "Asset Class": asset_class,
             "Ticker": ticker,
             "Name": info["name"],
-            "Benchmark": info["benchmark"],
+            "Signal Gate": "N/A",
+            "Price": "—",
+            "20 EMA": "—",
             "Status": "UNKNOWN",
-            "Reason": "No Data",
+            "Action": "No Data",
+            "Reason": "Ticker data unavailable",
         }
 
     p_series = daily_prices[ticker].dropna()
@@ -258,51 +344,59 @@ def evaluate_rotation_asset(
         else curr_price
     )
 
-    benchmark = info["benchmark"]
     profile_key = info.get("profile", "Core")
     profile_params = asset_profiles.get(
         profile_key, asset_profiles.get("Core", {})
     )
-
     max_dist_pct = profile_params.get("max_dist_50sma_pct", 7.0)
     rvol_thresh = profile_params.get("rvol_threshold", 1.1)
 
-    bench_status = macro_statuses.get(benchmark, "RISK-ON 🟢")
+    safe_to_rotate, gate_reason = is_safe_for_asset_class(
+        info,
+        macro_statuses,
+        vix_risk_off,
+        hyg_tlt_signal,
+        xly_xlp_signal,
+        sphb_splv_signal,
+    )
+    gate_badge = "SAFE TO ROTATE 🟢" if safe_to_rotate else "WAIT / GATED ⏸️"
 
-    if ("RISK-OFF" in bench_status or vix_risk_off) and benchmark != "INDEPENDENT":
+    if not safe_to_rotate:
         return {
+            "Priority": priority,
             "Asset Class": asset_class,
             "Ticker": ticker,
             "Name": info["name"],
-            "Benchmark": benchmark,
+            "Signal Gate": gate_badge,
             "Price": f"${curr_price:.2f}",
             "20 EMA": f"${ema20:.2f}",
-            "Status": "SIDELINES 💵",
-            "Action": "Rotate to T-Bills / CLOs",
-            "Reason": f"Governing Index ({benchmark}) or VIX is Risk-Off",
+            "Status": "WAIT ⏸️",
+            "Action": "Hold Higher-Priority Safe Buckets",
+            "Reason": gate_reason,
         }
 
     if curr_price < ema20:
         return {
+            "Priority": priority,
             "Asset Class": asset_class,
             "Ticker": ticker,
             "Name": info["name"],
-            "Benchmark": benchmark,
+            "Signal Gate": gate_badge,
             "Price": f"${curr_price:.2f}",
             "20 EMA": f"${ema20:.2f}",
             "Status": "SELL 🔴",
-            "Action": "Exit / Reduce Allocation",
+            "Action": "Below 20 EMA — Skip / Trim",
             "Reason": "Price below daily 20 EMA trailing filter",
         }
 
-    reasons = []
+    reasons = [gate_reason]
     is_hold = False
 
     dist_from_50 = ((curr_price - sma50) / sma50) * 100.0
     if dist_from_50 > max_dist_pct:
         is_hold = True
         reasons.append(
-            f"Overextended ({dist_from_50:.1f}% > {max_dist_pct}% from 50 SMA)"
+            f"Extended ({dist_from_50:.1f}% > {max_dist_pct}% vs 50 SMA)"
         )
 
     if v_series is not None and len(v_series) >= 20 and profile_key != "Defensive":
@@ -315,23 +409,22 @@ def evaluate_rotation_asset(
 
     if is_hold:
         status_label = "HOLD 🟡"
-        action = "Caution / Await Confirmation"
-        reason_str = "; ".join(reasons)
+        action = "Scale In Slowly / Await Pullback"
     else:
-        status_label = "BUY 🟢"
-        action = "Active Rotation Candidate"
-        reason_str = "All Macro & Trend Criteria Satisfied"
+        status_label = "ROTATE IN 🟢"
+        action = "Eligible for Rotation"
 
     return {
+        "Priority": priority,
         "Asset Class": asset_class,
         "Ticker": ticker,
         "Name": info["name"],
-        "Benchmark": benchmark,
+        "Signal Gate": gate_badge,
         "Price": f"${curr_price:.2f}",
         "20 EMA": f"${ema20:.2f}",
         "Status": status_label,
         "Action": action,
-        "Reason": reason_str,
+        "Reason": "; ".join(reasons),
     }
 
 
@@ -349,19 +442,19 @@ def get_allocation_guidance(macro_statuses, vix_risk_off, credit_signal):
     if vix_risk_off or risk_off_count >= 2:
         equity_target = "30–40%"
         stance = "Defensive"
-        note = "Multiple risk-off signals or elevated VIX → prioritize Short-term t-bills, Collateralized Loan Obligations, & TIPS."
+        note = "Prioritize top-of-list defensive buckets (Short-term t-bills, Collateralized Loan Obligations, 5-7 year t-bills, TIPS)."
     elif risk_off_count == 1 or caution_count >= 2 or credit_bearish:
         equity_target = "50–60%"
         stance = "Cautious / Transitional"
-        note = "Mixed or deteriorating signals → favor Dividends, Value, Metals, & Corporate Credit."
+        note = "Step down the priority list into Corporate Credit, Metals, Dividends, and Value as signals clear."
     elif risk_on_count >= 2 and not credit_bearish:
         equity_target = "70–80%"
         stance = "Constructive"
-        note = "Broad risk-on confirmation with healthy credit → allow fuller Growth, Value, & Dividend exposure."
+        note = "Broad risk-on confirmation allows rotating further down the queue into Dividends, Value, and Growth."
     else:
         equity_target = "55–65%"
         stance = "Neutral / Watchful"
-        note = "No clear regime dominance → stay balanced across core fixed income and equities."
+        note = "Stay anchored in higher-priority fixed income/income buckets and add equities selectively."
 
     return equity_target, stance, note
 
@@ -540,103 +633,3 @@ def main():
             delta=f"20D ROC: {iau_tlt['roc_20']}%",
         )
         st.markdown(f"**Flow:** `{iau_tlt['signal']}`  \n*(Gold vs Bonds)*")
-
-    with col5:
-        st.metric(
-            label="Credit Appetite (HYG / TLT)",
-            value=f"{hyg_tlt['ratio']}",
-            delta=f"20D ROC: {hyg_tlt['roc_20']}%",
-        )
-        st.markdown(f"**Flow:** `{hyg_tlt['signal']}`  \n*(High-Yield vs Treasuries)*")
-
-    st.markdown("---")
-
-    # ------------------------------------------------------------------
-    # Allocation Guidance (Conservative Retired Investor)
-    # ------------------------------------------------------------------
-    equity_target, stance, note = get_allocation_guidance(
-        macro_statuses, vix_risk_off, hyg_tlt["signal"]
-    )
-
-    st.subheader("🎯 Conservative Allocation Guidance (Weekly)")
-    guide_col1, guide_col2, guide_col3 = st.columns(3)
-    with guide_col1:
-        st.metric("Suggested Equity Target", equity_target)
-    with guide_col2:
-        st.metric("Overall Stance", stance)
-    with guide_col3:
-        st.info(note)
-
-    st.caption(
-        "Guidance is designed for a conservative, retired investor focused on protecting principal "
-        "while still participating in confirmed uptrends. Fixed income / T-Bills / gold make up the remainder."
-    )
-
-    st.markdown("---")
-
-    # ------------------------------------------------------------------
-    # 3. Asset Class Rotation Candidates
-    # ------------------------------------------------------------------
-    st.subheader("3. Asset Class Rotation Candidates")
-    sort_by = st.radio(
-        "Sort table by:",
-        ["Momentum (%) (Highest First)", "Rotation List Order (1–9)"],
-        horizontal=True,
-    )
-    st.caption(
-        "Target rotation asset classes: Short-term t-bills, Collateralized Loan Obligations, "
-        "Corporate Credit, 5-7 year t-bills, TIPS, Metals, Dividends, Value, Growth."
-    )
-
-    results = []
-    for ticker, info in watchlist_universe.items():
-        res = evaluate_rotation_asset(
-            ticker,
-            info,
-            daily_prices,
-            daily_vols,
-            updated_profiles,
-            macro_statuses,
-            vix_risk_off,
-        )
-        if (
-            ticker in daily_prices.columns
-            and len(daily_prices[ticker].dropna()) >= lookback
-        ):
-            roc = (
-                (daily_prices[ticker].iloc[-1] - daily_prices[ticker].iloc[-lookback])
-                / daily_prices[ticker].iloc[-lookback]
-            ) * 100.0
-            res["Momentum (%)"] = round(float(roc), 2)
-        else:
-            res["Momentum (%)"] = 0.0
-        results.append(res)
-
-    df_results = pd.DataFrame(results)
-
-    if sort_by.startswith("Momentum") and "Momentum (%)" in df_results.columns:
-        df_results = df_results.sort_values(by="Momentum (%)", ascending=False)
-
-    cols = [
-        "Asset Class", "Ticker", "Name", "Benchmark", "Price", "20 EMA",
-        "Momentum (%)", "Status", "Action", "Reason",
-    ]
-    df_results = df_results[[c for c in cols if c in df_results.columns]]
-
-    def style_status(val):
-        if "BUY" in str(val):
-            return "background-color: #d4edda; color: #155724; font-weight: bold;"
-        elif "HOLD" in str(val):
-            return "background-color: #fff3cd; color: #856404; font-weight: bold;"
-        elif "SELL" in str(val):
-            return "background-color: #f8d7da; color: #721c24; font-weight: bold;"
-        elif "SIDELINES" in str(val):
-            return "background-color: #cce5ff; color: #004085; font-weight: bold;"
-        return ""
-
-    styled_df = df_results.style.map(style_status, subset=["Status"])
-    st.dataframe(styled_df, use_container_width=True)
-
-
-if __name__ == "__main__":
-    main()
