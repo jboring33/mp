@@ -21,7 +21,7 @@ Built around a quantitative top-down asset revesting workflow:
   7. Dividends
   8. Value
   9. Growth
-4. Signal-gated rotation eligibility, 50/200 SMA crossovers, and trend context.
+4. Signal-gated rotation eligibility, 20/50 & 50/200 crossovers, and yield context.
 
 Persistent state and scan universes are maintained via `config.json`.
 """
@@ -231,12 +231,35 @@ def fetch_market_data(tickers):
     return daily_close, daily_vol, weekly_close
 
 
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_30d_yields(tickers):
+    """Fetches yield metadata from yfinance for display in the rotation table."""
+    yields_map = {}
+    for t in tickers:
+        formatted = "—"
+        try:
+            info = yf.Ticker(t).info or {}
+            raw_yield = info.get("yield")
+            if raw_yield is None:
+                raw_yield = info.get("trailingAnnualDividendYield")
+            if raw_yield is None:
+                raw_yield = info.get("dividendYield")
+
+            if raw_yield is not None and float(raw_yield) > 0:
+                val = float(raw_yield)
+                # Normalize if yfinance returns percentage (e.g., 4.5) vs decimal (e.g., 0.045)
+                pct = val * 100.0 if val <= 0.35 else val
+                formatted = f"{pct:.2f}%"
+        except Exception:
+            formatted = "—"
+        yields_map[t] = formatted
+    return yields_map
+
+
 def evaluate_macro_gauge_weekly(
     weekly_prices, benchmark_ticker, vix_level, vix_threshold=22.0
 ):
-    """
-    Three-state weekly regime with Red/Green dot indicators.
-    """
+    """Three-state weekly regime with Red/Green dot indicators."""
     if weekly_prices.empty or benchmark_ticker not in weekly_prices.columns:
         return "RISK-OFF 🔴", 0.0, 0.0, 0.0
 
@@ -291,66 +314,67 @@ def evaluate_ratio_pair(daily_prices, num_ticker, den_ticker, lookback=20):
     }
 
 
-def detect_sma_crossover(p_series, lookback_window=5):
-    """
-    Computes 50-day and 200-day SMAs and detects crossovers between them.
-    Returns (sma50_str, sma200_str, crossover_label).
-    """
-    if len(p_series) < 50:
-        return "—", "—", "Insufficient History (<50d)"
-
-    sma50_series = p_series.rolling(window=50).mean()
-    sma50_curr = float(sma50_series.iloc[-1])
-    sma50_str = f"${sma50_curr:.2f}"
-
-    if len(p_series) < 200:
-        return sma50_str, "—", "Insufficient History (<200d)"
-
-    sma200_series = p_series.rolling(window=200).mean()
-    sma200_curr = float(sma200_series.iloc[-1])
-    sma200_str = f"${sma200_curr:.2f}"
-
-    diff = (sma50_series - sma200_series).dropna()
+def _detect_pair_crossover(fast_series, slow_series, lookback_window=5):
+    """Detects whether a crossover occurred between fast_series and slow_series."""
+    diff = (fast_series - slow_series).dropna()
     if len(diff) < 2:
-        state = "50 > 200 SMA" if sma50_curr > sma200_curr else "50 < 200 SMA"
-        return sma50_str, sma200_str, state
+        return "No Cross"
 
-    # Check if a crossover occurred on the latest bar or within recent bars
-    recent_diff = diff.tail(lookback_window + 1).values
-    golden_recent = False
-    death_recent = False
+    recent = diff.tail(lookback_window + 1).values
+    bull_cross = False
+    bear_cross = False
 
-    for i in range(1, len(recent_diff)):
-        prev_d = recent_diff[i - 1]
-        curr_d = recent_diff[i]
+    for i in range(1, len(recent)):
+        prev_d = recent[i - 1]
+        curr_d = recent[i]
         if prev_d <= 0 and curr_d > 0:
-            golden_recent = True
+            bull_cross = True
         elif prev_d >= 0 and curr_d < 0:
-            death_recent = True
+            bear_cross = True
 
     if diff.iloc[-2] <= 0 and diff.iloc[-1] > 0:
-        return sma50_str, sma200_str, "GOLDEN CROSS TODAY (50 crossed above 200)"
+        return "Bullish Cross Today"
     if diff.iloc[-2] >= 0 and diff.iloc[-1] < 0:
-        return sma50_str, sma200_str, "DEATH CROSS TODAY (50 crossed below 200)"
-    if golden_recent and diff.iloc[-1] > 0:
-        return sma50_str, sma200_str, f"Recent Golden Cross (within {lookback_window}d)"
-    if death_recent and diff.iloc[-1] < 0:
-        return sma50_str, sma200_str, f"Recent Death Cross (within {lookback_window}d)"
+        return "Bearish Cross Today"
+    if bull_cross and diff.iloc[-1] > 0:
+        return f"Bullish Cross ({lookback_window}d)"
+    if bear_cross and diff.iloc[-1] < 0:
+        return f"Bearish Cross ({lookback_window}d)"
+    return "No Cross"
 
-    if sma50_curr > sma200_curr:
-        return sma50_str, sma200_str, "Above (50 SMA > 200 SMA)"
-    if sma50_curr < sma200_curr:
-        return sma50_str, sma200_str, "Below (50 SMA < 200 SMA)"
-    return sma50_str, sma200_str, "Equal (50 SMA == 200 SMA)"
+
+def compute_moving_averages_and_crossovers(p_series, lookback_window=5):
+    """
+    Computes 20 EMA, 50 SMA, 200 SMA, 20/50 crossover, and 50/200 crossover.
+    """
+    ema20_val = float(p_series.ewm(span=20, adjust=False).mean().iloc[-1])
+    ema20_str = f"${ema20_val:.2f}"
+
+    if len(p_series) < 50:
+        return ema20_str, "—", "—", "Insufficient (<50d)", "Insufficient (<50d)"
+
+    sma50_series = p_series.rolling(window=50).mean()
+    sma50_str = f"${float(sma50_series.iloc[-1]):.2f}"
+    cross_20_50 = _detect_pair_crossover(
+        p_series.rolling(window=20).mean(), sma50_series, lookback_window=lookback_window
+    )
+
+    if len(p_series) < 200:
+        return ema20_str, sma50_str, "—", cross_20_50, "Insufficient (<200d)"
+
+    sma200_series = p_series.rolling(window=200).mean()
+    sma200_str = f"${float(sma200_series.iloc[-1]):.2f}"
+    cross_50_200 = _detect_pair_crossover(
+        sma50_series, sma200_series, lookback_window=lookback_window
+    )
+
+    return ema20_str, sma50_str, sma200_str, cross_20_50, cross_50_200
 
 
 def is_safe_for_asset_class(
     info, macro_statuses, vix_risk_off, hyg_tlt_signal, xly_xlp_signal, sphb_splv_signal
 ):
-    """
-    Determines whether Section 2 / macro signals clear an asset class
-    for rotation.
-    """
+    """Determines whether Section 2 / macro signals clear an asset class for rotation."""
     gate = info.get("min_regime", "ANY")
     credit_ok = "BULLISH" in hyg_tlt_signal
     risk_appetite_ok = ("BULLISH" in xly_xlp_signal) or ("BULLISH" in sphb_splv_signal)
@@ -387,27 +411,32 @@ def evaluate_rotation_asset(
     ticker,
     info,
     daily_prices,
+    yields_map,
     macro_statuses,
     vix_risk_off,
     hyg_tlt_signal,
     xly_xlp_signal,
     sphb_splv_signal,
 ):
-    """Audits one of the 9 rotation asset classes using Signal Gate + 50/200 SMA crossover."""
+    """Audits one of the 9 rotation asset classes."""
     priority = int(info.get("priority", 99))
     asset_class = str(info.get("asset_class", info.get("name", ticker)))
+    name = info.get("name", ticker)
+    yield_30d = yields_map.get(ticker, "—")
 
     if daily_prices.empty or ticker not in daily_prices.columns:
         return {
             "Priority": priority,
             "Asset Class": asset_class,
             "Ticker": ticker,
-            "Name": info.get("name", ticker),
+            "Name": name,
+            "30 Day Yield": yield_30d,
             "Signal Gate": "N/A",
             "Price": "—",
             "20 EMA": "—",
             "50 SMA": "—",
             "200 SMA": "—",
+            "20/50 Crossover": "N/A",
             "50/200 Crossover": "N/A",
             "Reason": "Ticker data unavailable",
         }
@@ -418,19 +447,22 @@ def evaluate_rotation_asset(
             "Priority": priority,
             "Asset Class": asset_class,
             "Ticker": ticker,
-            "Name": info.get("name", ticker),
+            "Name": name,
+            "30 Day Yield": yield_30d,
             "Signal Gate": "N/A",
             "Price": "—",
             "20 EMA": "—",
             "50 SMA": "—",
             "200 SMA": "—",
+            "20/50 Crossover": "N/A",
             "50/200 Crossover": "N/A",
             "Reason": "Empty price series",
         }
 
     curr_price = float(p_series.iloc[-1])
-    ema20 = float(p_series.ewm(span=20, adjust=False).mean().iloc[-1])
-    sma50_str, sma200_str, crossover_label = detect_sma_crossover(p_series, lookback_window=5)
+    ema20_str, sma50_str, sma200_str, cross_20_50, cross_50_200 = (
+        compute_moving_averages_and_crossovers(p_series, lookback_window=5)
+    )
 
     safe_to_rotate, gate_reason = is_safe_for_asset_class(
         info,
@@ -446,13 +478,15 @@ def evaluate_rotation_asset(
         "Priority": priority,
         "Asset Class": asset_class,
         "Ticker": ticker,
-        "Name": info.get("name", ticker),
+        "Name": name,
+        "30 Day Yield": yield_30d,
         "Signal Gate": gate_badge,
         "Price": f"${curr_price:.2f}",
-        "20 EMA": f"${ema20:.2f}",
+        "20 EMA": ema20_str,
         "50 SMA": sma50_str,
         "200 SMA": sma200_str,
-        "50/200 Crossover": crossover_label,
+        "20/50 Crossover": cross_20_50,
+        "50/200 Crossover": cross_50_200,
         "Reason": gate_reason,
     }
 
@@ -562,6 +596,7 @@ def main():
     all_tickers = list(watchlist_universe.keys())
     with st.spinner("Fetching market data..."):
         daily_prices, _, weekly_prices = fetch_market_data(all_tickers)
+        yields_map = fetch_30d_yields(all_tickers)
 
     if daily_prices.empty:
         st.warning(
@@ -706,11 +741,6 @@ def main():
 
     # 3. Top-Down Asset Class Rotation Queue (1 to 9)
     st.subheader("3. Asset Class Rotation Queue (Ordered 1–9 Top-Down)")
-    sort_mode = st.radio(
-        "Display Order:",
-        ["Rotation Priority (1 -> 9)", "Momentum (%) (High -> Low)"],
-        horizontal=True,
-    )
 
     results = []
     for ticker, info in watchlist_universe.items():
@@ -718,37 +748,23 @@ def main():
             ticker,
             info,
             daily_prices,
+            yields_map,
             macro_statuses,
             vix_risk_off,
             hyg_tlt["signal"],
             xly_xlp["signal"],
             sphb_splv["signal"],
         )
-        if ticker in daily_prices.columns:
-            t_series = daily_prices[ticker].dropna()
-            if len(t_series) > lookback and float(t_series.iloc[-lookback]) != 0:
-                roc = (
-                    (float(t_series.iloc[-1]) - float(t_series.iloc[-lookback]))
-                    / float(t_series.iloc[-lookback])
-                ) * 100.0
-                res["Momentum (%)"] = round(roc, 2)
-            else:
-                res["Momentum (%)"] = 0.0
-        else:
-            res["Momentum (%)"] = 0.0
         results.append(res)
 
     df_results = pd.DataFrame(results)
-
-    if sort_mode == "Momentum (%) (High -> Low)" and "Momentum (%)" in df_results.columns:
-        df_results = df_results.sort_values(by="Momentum (%)", ascending=False)
-    elif "Priority" in df_results.columns:
+    if "Priority" in df_results.columns:
         df_results = df_results.sort_values(by="Priority", ascending=True)
 
     cols = [
-        "Priority", "Asset Class", "Ticker", "Name", "Signal Gate",
-        "Price", "20 EMA", "50 SMA", "200 SMA", "50/200 Crossover",
-        "Momentum (%)", "Reason",
+        "Priority", "Asset Class", "Ticker", "Name", "30 Day Yield",
+        "Signal Gate", "Price", "20 EMA", "50 SMA", "200 SMA",
+        "20/50 Crossover", "50/200 Crossover", "Reason",
     ]
     df_results = df_results[[c for c in cols if c in df_results.columns]].reset_index(drop=True)
 
@@ -760,7 +776,18 @@ def main():
             return "background-color: #fff3cd; color: #856404; font-weight: bold;"
         return ""
 
-    styled_df = df_results.style.map(style_signal_gate, subset=["Signal Gate"])
+    def style_crossover(val):
+        text = str(val)
+        if "Bullish Cross" in text:
+            return "background-color: #d4edda; color: #155724; font-weight: bold;"
+        if "Bearish Cross" in text:
+            return "background-color: #f8d7da; color: #721c24; font-weight: bold;"
+        return ""
+
+    styled_df = (
+        df_results.style.map(style_signal_gate, subset=["Signal Gate"])
+        .map(style_crossover, subset=["20/50 Crossover", "50/200 Crossover"])
+    )
     st.dataframe(styled_df, use_container_width=True, hide_index=True)
 
 
