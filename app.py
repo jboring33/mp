@@ -11,9 +11,16 @@ Built around a quantitative top-down asset revesting workflow:
   - High-Beta vs Low-Vol (SPHB/SPLV)
   - Monetary Hedge (IAU/TLT)
   - Credit Risk Appetite (HYG/TLT)
-3. Suggested Asset Class Rotation Universe (9 core asset classes):
-  - Short-term T-Bills, CLOs, Corporate Credit, 5-7 Year Treasuries,
-    TIPS, Metals, Dividends, Value, Growth
+3. Asset Class Rotation Universe (sorted by lookback Momentum %):
+  1. Short-term t-bills
+  2. Collateralized Loan Obligations
+  3. Corporate Credit
+  4. 5-7 year t-bills
+  5. TIPS
+  6. Metals
+  7. Dividends
+  8. Value
+  9. Growth
 4. Asset-Class-Specific Whipsaw Filters & Daily 20 EMA Trailing Stops.
 
 Persistent state and scan universes are maintained via `config.json`.
@@ -21,7 +28,6 @@ Persistent state and scan universes are maintained via `config.json`.
 
 import json
 import os
-import numpy as np
 import pandas as pd
 import streamlit as st
 import yfinance as yf
@@ -41,13 +47,13 @@ DEFAULT_CONFIG = {
     },
     "watchlist_universe": {
         "SGOV": {
-            "asset_class": "Short-Term T-Bills",
+            "asset_class": "Short-term t-bills",
             "name": "iShares 0-3 Month Treasury",
             "benchmark": "INDEPENDENT",
             "profile": "Defensive",
         },
         "JAAA": {
-            "asset_class": "CLOs (Collateralized Loan Obligations)",
+            "asset_class": "Collateralized Loan Obligations",
             "name": "Janus Henderson AAA CLO",
             "benchmark": "INDEPENDENT",
             "profile": "Defensive",
@@ -59,7 +65,7 @@ DEFAULT_CONFIG = {
             "profile": "Core",
         },
         "IEI": {
-            "asset_class": "5-7 Year Treasuries",
+            "asset_class": "5-7 year t-bills",
             "name": "iShares 3-7 Year Treasury",
             "benchmark": "INDEPENDENT",
             "profile": "Defensive",
@@ -158,7 +164,7 @@ def fetch_market_data(tickers):
 def evaluate_macro_gauge_weekly(weekly_prices, benchmark_ticker, vix_level, vix_threshold=22.0):
     """
     Three-state weekly regime for low-turnover decision making.
-    
+
     RISK-ON  🟢 : Price > 10-wk EMA  AND  10-wk EMA is rising
     CAUTION  🟡 : Price > 10-wk EMA  but EMA is flat/falling  OR  price is close to EMA
     RISK-OFF 🔴 : Price < 10-wk EMA   (or VIX is elevated)
@@ -263,7 +269,6 @@ def evaluate_rotation_asset(
 
     bench_status = macro_statuses.get(benchmark, "RISK-ON 🟢")
 
-    # Governing index or VIX is risk-off → force cash for non-independent equity assets
     if ("RISK-OFF" in bench_status or vix_risk_off) and benchmark != "INDEPENDENT":
         return {
             "Asset Class": asset_class,
@@ -344,7 +349,7 @@ def get_allocation_guidance(macro_statuses, vix_risk_off, credit_signal):
     if vix_risk_off or risk_off_count >= 2:
         equity_target = "30–40%"
         stance = "Defensive"
-        note = "Multiple risk-off signals or elevated VIX → rotate toward Short-Term T-Bills, CLOs, & TIPS."
+        note = "Multiple risk-off signals or elevated VIX → prioritize Short-term t-bills, Collateralized Loan Obligations, & TIPS."
     elif risk_off_count == 1 or caution_count >= 2 or credit_bearish:
         equity_target = "50–60%"
         stance = "Cautious / Transitional"
@@ -368,7 +373,6 @@ def main():
     st.set_page_config(page_title="Manage Portfolio (MP)", layout="wide")
     st.title("📈 Manage Portfolio (MP) — Asset Revesting Dashboard")
 
-    # Load configuration
     config = load_config()
     w_params = config.get("whipsaw_params", DEFAULT_CONFIG["whipsaw_params"])
     asset_profiles = config.get("asset_profiles", DEFAULT_CONFIG["asset_profiles"])
@@ -376,7 +380,6 @@ def main():
         "watchlist_universe", DEFAULT_CONFIG["watchlist_universe"]
     )
 
-    # Sidebar
     st.sidebar.header("⚙️ Institutional Risk & VIX Thresholds")
     vix_thresh = st.sidebar.slider(
         "VIX Risk Threshold",
@@ -424,7 +427,6 @@ def main():
         config["asset_profiles"] = updated_profiles
         save_config(config)
 
-    # Data
     all_tickers = list(watchlist_universe.keys())
     daily_prices, daily_vols, weekly_prices = fetch_market_data(all_tickers)
 
@@ -575,12 +577,15 @@ def main():
     # ------------------------------------------------------------------
     # 3. Asset Class Rotation Candidates
     # ------------------------------------------------------------------
-    st.subheader(
-        "3. Asset Class Rotation Audit (Suggested Rotation Universe)"
+    st.subheader("3. Asset Class Rotation Candidates")
+    sort_by = st.radio(
+        "Sort table by:",
+        ["Momentum (%) (Highest First)", "Rotation List Order (1–9)"],
+        horizontal=True,
     )
     st.caption(
-        "Evaluates the 9 target asset classes ranked by relative momentum: "
-        "Short-term T-Bills, CLOs, Corporate Credit, 5-7 Year Treasuries, TIPS, Metals, Dividends, Value, and Growth."
+        "Target rotation asset classes: Short-term t-bills, Collateralized Loan Obligations, "
+        "Corporate Credit, 5-7 year t-bills, TIPS, Metals, Dividends, Value, Growth."
     )
 
     results = []
@@ -609,7 +614,7 @@ def main():
 
     df_results = pd.DataFrame(results)
 
-    if "Momentum (%)" in df_results.columns:
+    if sort_by.startswith("Momentum") and "Momentum (%)" in df_results.columns:
         df_results = df_results.sort_values(by="Momentum (%)", ascending=False)
 
     cols = [
