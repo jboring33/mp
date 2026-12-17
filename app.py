@@ -1,8 +1,8 @@
 """
-Manage Portfolio (MP) - Institutional Flow & Asset Revesting Dashboard
----------------------------------------------------------------------
+Manage Portfolio (MP) - Long-Term Flow & Asset Revesting Dashboard
+------------------------------------------------------------------
 Framework: Python 3.11 + Streamlit
-Built around a quantitative top-down asset revesting workflow:
+Built around a quantitative top-down asset revesting workflow for longer-term investors:
 1. Macro Market Gauges (SPY, QQQ, DIA, ^VIX) evaluated on WEEKLY trends
    (10-week EMA + slope) -> three-state regime (RISK-ON / CAUTION / RISK-OFF)
 2. Institutional Flow & Intermarket Ratio Engine:
@@ -22,8 +22,8 @@ Built around a quantitative top-down asset revesting workflow:
   7. Dividends
   8. Value
   9. Growth
-4. Signal-gated rotation eligibility, 20/50 & 50/200 crossovers, yield,
-   and estimated total return (income + lookback price change).
+4. Long-term signal-gated rotation eligibility, 20/50 & 50/200 crossovers, yield,
+   and estimated total return (annualized run-rate default).
 
 Persistent state and scan universes are maintained via `config.json`.
 """
@@ -38,14 +38,14 @@ CONFIG_FILE = "config.json"
 
 DEFAULT_CONFIG = {
     "whipsaw_params": {
-        "vix_warning_level": 22.0,
-        "momentum_lookback_days": 63,
+        "vix_warning_level": 24.0,
+        "momentum_lookback_days": 126,
     },
     "asset_profiles": {
-        "Defensive": {"max_dist_50sma_pct": 5.0, "rvol_threshold": 0.9},
-        "Core": {"max_dist_50sma_pct": 7.0, "rvol_threshold": 1.1},
-        "High-Beta": {"max_dist_50sma_pct": 12.0, "rvol_threshold": 1.3},
-        "Commodity": {"max_dist_50sma_pct": 10.0, "rvol_threshold": 1.0},
+        "Defensive": {"max_dist_50sma_pct": 6.0, "rvol_threshold": 0.8},
+        "Core": {"max_dist_50sma_pct": 10.0, "rvol_threshold": 1.0},
+        "High-Beta": {"max_dist_50sma_pct": 15.0, "rvol_threshold": 1.1},
+        "Commodity": {"max_dist_50sma_pct": 12.0, "rvol_threshold": 0.9},
     },
     "watchlist_universe": {
         "SGOV": {
@@ -55,6 +55,7 @@ DEFAULT_CONFIG = {
             "benchmark": "INDEPENDENT",
             "profile": "Defensive",
             "min_regime": "ANY",
+            "pa_rule": "CASH_STABLE",
         },
         "JAAA": {
             "priority": 2,
@@ -63,6 +64,7 @@ DEFAULT_CONFIG = {
             "benchmark": "INDEPENDENT",
             "profile": "Defensive",
             "min_regime": "ANY",
+            "pa_rule": "CASH_STABLE",
         },
         "LQD": {
             "priority": 3,
@@ -71,6 +73,7 @@ DEFAULT_CONFIG = {
             "benchmark": "INDEPENDENT",
             "profile": "Core",
             "min_regime": "CREDIT_OK",
+            "pa_rule": "SMA50_TREND",
         },
         "IEI": {
             "priority": 4,
@@ -79,6 +82,7 @@ DEFAULT_CONFIG = {
             "benchmark": "INDEPENDENT",
             "profile": "Defensive",
             "min_regime": "ANY",
+            "pa_rule": "SMA50_TREND",
         },
         "TIP": {
             "priority": 5,
@@ -87,6 +91,7 @@ DEFAULT_CONFIG = {
             "benchmark": "INDEPENDENT",
             "profile": "Defensive",
             "min_regime": "ANY",
+            "pa_rule": "SMA50_TREND",
         },
         "IAU": {
             "priority": 6,
@@ -95,6 +100,7 @@ DEFAULT_CONFIG = {
             "benchmark": "INDEPENDENT",
             "profile": "Commodity",
             "min_regime": "ANY",
+            "pa_rule": "SMA200_TREND",
         },
         "SCHD": {
             "priority": 7,
@@ -103,6 +109,7 @@ DEFAULT_CONFIG = {
             "benchmark": "SPY",
             "profile": "Core",
             "min_regime": "EQUITY_CAUTIOUS",
+            "pa_rule": "SMA200_TREND",
         },
         "VTV": {
             "priority": 8,
@@ -111,6 +118,7 @@ DEFAULT_CONFIG = {
             "benchmark": "SPY",
             "profile": "Core",
             "min_regime": "EQUITY_CAUTIOUS",
+            "pa_rule": "SMA200_TREND",
         },
         "VUG": {
             "priority": 9,
@@ -119,6 +127,7 @@ DEFAULT_CONFIG = {
             "benchmark": "QQQ",
             "profile": "High-Beta",
             "min_regime": "EQUITY_RISK_ON",
+            "pa_rule": "SMA200_TREND",
         },
     },
 }
@@ -267,11 +276,11 @@ def _parse_yield_pct(yield_str):
         return 0.0
 
 
-def compute_est_total_return(p_series, yield_str, lookback_days=63, mode="period"):
+def compute_est_total_return(p_series, yield_str, lookback_days=126, mode="annualized"):
     """
     Estimates total return (%) = Yield component + Price return component.
+    mode='annualized' -> annual yield % + annualized price return over `lookback_days`.
     mode='period' -> prorates yield to `lookback_days` and adds `lookback_days` price return.
-    mode='annualized' -> uses annual yield % + annualized price return over `lookback_days`.
     """
     if p_series is None or len(p_series) <= lookback_days:
         return "—"
@@ -295,7 +304,7 @@ def compute_est_total_return(p_series, yield_str, lookback_days=63, mode="period
 
 
 def evaluate_macro_gauge_weekly(
-    weekly_prices, benchmark_ticker, vix_level, vix_threshold=22.0
+    weekly_prices, benchmark_ticker, vix_level, vix_threshold=24.0
 ):
     """Three-state weekly regime with Red/Green dot indicators."""
     if weekly_prices.empty or benchmark_ticker not in weekly_prices.columns:
@@ -352,7 +361,7 @@ def evaluate_ratio_pair(daily_prices, num_ticker, den_ticker, lookback=20):
     }
 
 
-def _detect_pair_crossover(fast_series, slow_series, lookback_window=5):
+def _detect_pair_crossover(fast_series, slow_series, lookback_window=10):
     """Detects whether a crossover occurred between fast_series and slow_series."""
     diff = (fast_series - slow_series).dropna()
     if len(diff) < 2:
@@ -381,7 +390,7 @@ def _detect_pair_crossover(fast_series, slow_series, lookback_window=5):
     return "No Cross"
 
 
-def compute_moving_averages_and_crossovers(p_series, lookback_window=5):
+def compute_moving_averages_and_crossovers(p_series, lookback_window=10):
     """Computes 20 EMA, 50 SMA, 200 SMA, 20/50 crossover, and 50/200 crossover."""
     ema20_val = float(p_series.ewm(span=20, adjust=False).mean().iloc[-1])
     ema20_str = f"${ema20_val:.2f}"
@@ -407,6 +416,46 @@ def compute_moving_averages_and_crossovers(p_series, lookback_window=5):
     return ema20_str, sma50_str, sma200_str, cross_20_50, cross_50_200
 
 
+def evaluate_long_term_price_action(info, p_series, est_total_return_pct=None):
+    """
+    Evaluates long-term price action tailored to each asset class role:
+    - CASH_STABLE: Cash-like/CLO stability check (no sharp price breakdown).
+    - SMA50_TREND: Intermediate bond/credit trend check against 50 SMA.
+    - SMA200_TREND: Secular trend check against 200 SMA for equities/metals.
+    """
+    rule = info.get("pa_rule", "SMA200_TREND")
+    if p_series is None or len(p_series) < 20:
+        return False, "Insufficient price history"
+
+    curr_p = float(p_series.iloc[-1])
+
+    if rule == "CASH_STABLE":
+        # Check against a 63-day (~3-month) baseline so minor daily ticks don't trigger noise
+        if len(p_series) >= 63:
+            p63 = float(p_series.iloc[-63])
+            if p63 > 0 and ((curr_p - p63) / p63) * 100.0 < -1.0:
+                return False, "3-month principal pullback exceeds -1.0% threshold"
+        return True, "Principal-stable cash/income profile"
+
+    if rule == "SMA50_TREND":
+        if len(p_series) < 50:
+            return False, "Insufficient history (<50d) for intermediate trend"
+        sma50 = float(p_series.rolling(window=50).mean().iloc[-1])
+        if curr_p < sma50:
+            return False, f"Price (${curr_p:.2f}) below 50 SMA (${sma50:.2f}) — intermediate downtrend"
+        return True, f"Above 50 SMA (${sma50:.2f}) intermediate trend"
+
+    # Default: SMA200_TREND for long-term equity & metals compounding
+    if len(p_series) < 200:
+        return False, "Insufficient history (<200d) for long-term trend"
+    sma200 = float(p_series.rolling(window=200).mean().iloc[-1])
+    if curr_p < sma200:
+        return False, f"Price (${curr_p:.2f}) below 200 SMA (${sma200:.2f}) — below long-term trend"
+    if est_total_return_pct is not None and est_total_return_pct < -5.0:
+        return False, f"Weak annualized total return ({est_total_return_pct:+.2f}%)"
+    return True, f"Above 200 SMA (${sma200:.2f}) long-term trend"
+
+
 def is_safe_for_asset_class(
     info,
     macro_statuses,
@@ -416,8 +465,18 @@ def is_safe_for_asset_class(
     clo_vs_ig_signal,
     xly_xlp_signal,
     sphb_splv_signal,
+    p_series=None,
+    est_total_return_pct=None,
 ):
-    """Determines whether Section 2 / macro signals clear an asset class for rotation."""
+    """
+    Combines per-asset-class long-term price action with macro and credit/flow signals.
+    """
+    pa_ok, pa_reason = evaluate_long_term_price_action(
+        info, p_series, est_total_return_pct=est_total_return_pct
+    )
+    if not pa_ok:
+        return False, pa_reason
+
     gate = info.get("min_regime", "ANY")
     asset_class = info.get("asset_class", "")
     credit_ok = ("BULLISH" in hyg_tlt_signal) and ("BULLISH" in ig_spread_signal)
@@ -431,33 +490,33 @@ def is_safe_for_asset_class(
                 if "BULLISH" in clo_vs_ig_signal
                 else "JAAA/LQD bearish (IG credit holding up vs CLOs)"
             )
-            return True, f"Defensive bucket cleared; {clo_note}"
-        return True, "Defensive / hedge bucket cleared across regimes"
+            return True, f"{pa_reason}; {clo_note}"
+        return True, pa_reason
 
     if gate == "CREDIT_OK":
         if vix_risk_off:
-            return False, "VIX elevated — wait before rotating into corporate credit"
+            return False, f"{pa_reason}; VIX elevated — wait before adding corporate credit"
         if "BULLISH" not in ig_spread_signal:
-            return False, "LQD/IEF bearish — IG credit spreads widening/underperforming Treasuries"
+            return False, f"{pa_reason}; LQD/IEF bearish — IG credit spreads widening"
         if "BULLISH" not in hyg_tlt_signal:
-            return False, "HYG/TLT bearish — wait for broader credit appetite confirmation"
-        return True, "Credit spreads supportive (LQD/IEF and HYG/TLT both bullish)"
+            return False, f"{pa_reason}; HYG/TLT bearish — credit appetite weak"
+        return True, f"{pa_reason}; credit spreads supportive"
 
     if gate == "EQUITY_CAUTIOUS":
         if vix_risk_off or risk_off_count >= 2:
-            return False, "Macro / VIX risk-off — stay in higher-priority defensive buckets"
-        return True, "Macro regime permits selective defensive/value equity rotation"
+            return False, f"{pa_reason}; weekly macro/VIX defensive"
+        return True, f"{pa_reason}; regime supports long-term defensive/value allocation"
 
     if gate == "EQUITY_RISK_ON":
         bench = info.get("benchmark", "QQQ")
         bench_ok = "RISK-ON" in macro_statuses.get(bench, "")
         if vix_risk_off or risk_off_count >= 1:
-            return False, "Macro/VIX not risk-on — keep Growth gated"
+            return False, f"{pa_reason}; weekly macro/VIX not risk-on"
         if not (bench_ok and credit_ok and risk_appetite_ok):
-            return False, "Awaiting full confirmation from benchmark, credit, and risk appetite"
-        return True, f"Full risk-on alignment ({bench}, credit, and risk appetite)"
+            return False, f"{pa_reason}; awaiting benchmark, credit, and risk appetite confirmation"
+        return True, f"{pa_reason}; long-term risk-on confirmed ({bench})"
 
-    return True, "Signal check passed"
+    return True, pa_reason
 
 
 def evaluate_rotation_asset(
@@ -472,10 +531,10 @@ def evaluate_rotation_asset(
     clo_vs_ig_signal,
     xly_xlp_signal,
     sphb_splv_signal,
-    lookback_days=63,
-    return_mode="period",
+    lookback_days=126,
+    return_mode="annualized",
 ):
-    """Audits one of the 9 rotation asset classes."""
+    """Audits one of the 9 rotation asset classes using only the Signal Gate."""
     priority = int(info.get("priority", 99))
     asset_class = str(info.get("asset_class", info.get("name", ticker)))
     name = info.get("name", ticker)
@@ -520,11 +579,17 @@ def evaluate_rotation_asset(
 
     curr_price = float(p_series.iloc[-1])
     ema20_str, sma50_str, sma200_str, cross_20_50, cross_50_200 = (
-        compute_moving_averages_and_crossovers(p_series, lookback_window=5)
+        compute_moving_averages_and_crossovers(p_series, lookback_window=10)
     )
     est_total_return = compute_est_total_return(
         p_series, yield_30d, lookback_days=lookback_days, mode=return_mode
     )
+    est_ret_pct = None
+    if est_total_return not in ("—", "N/A"):
+        try:
+            est_ret_pct = float(str(est_total_return).replace("%", "").strip())
+        except ValueError:
+            est_ret_pct = None
 
     safe_to_rotate, gate_reason = is_safe_for_asset_class(
         info,
@@ -535,6 +600,8 @@ def evaluate_rotation_asset(
         clo_vs_ig_signal,
         xly_xlp_signal,
         sphb_splv_signal,
+        p_series=p_series,
+        est_total_return_pct=est_ret_pct,
     )
     gate_badge = "SAFE TO ROTATE" if safe_to_rotate else "WAIT / GATED"
 
@@ -557,7 +624,7 @@ def evaluate_rotation_asset(
 
 
 def get_allocation_guidance(macro_statuses, vix_risk_off, credit_signal, ig_spread_signal):
-    """Conservative retired-investor allocation guidance."""
+    """Long-term conservative investor allocation guidance."""
     risk_off_count = sum(1 for s in macro_statuses.values() if "RISK-OFF" in s)
     caution_count = sum(1 for s in macro_statuses.values() if "CAUTION" in s)
     risk_on_count = sum(1 for s in macro_statuses.values() if "RISK-ON" in s)
@@ -567,30 +634,30 @@ def get_allocation_guidance(macro_statuses, vix_risk_off, credit_signal, ig_spre
         return (
             "30–40%",
             "Defensive",
-            "Prioritize top-of-list defensive buckets (Short-term t-bills, Collateralized Loan Obligations, 5-7 year t-bills, TIPS).",
+            "Anchor long-term capital in Short-term t-bills, Collateralized Loan Obligations, 5-7 year t-bills, and TIPS.",
         )
     if risk_off_count == 1 or caution_count >= 2 or credit_bearish:
         return (
             "50–60%",
             "Cautious / Transitional",
-            "Step down the priority list into Corporate Credit (when spreads clear), Metals, Dividends, and Value as signals clear.",
+            "Gradually build positions in Corporate Credit (when spreads clear), Metals, Dividends, and Value.",
         )
     if risk_on_count >= 2 and not credit_bearish:
         return (
             "70–80%",
             "Constructive",
-            "Broad risk-on confirmation allows rotating further down the queue into Dividends, Value, and Growth.",
+            "Long-term trend and credit health support fuller exposure across Dividends, Value, and Growth.",
         )
     return (
         "55–65%",
         "Neutral / Watchful",
-        "Stay anchored in higher-priority fixed income/income buckets and add equities selectively.",
+        "Maintain a balanced long-term mix across durable income/treasury buckets and trend-confirmed equities.",
     )
 
 
 def main():
     st.set_page_config(page_title="Manage Portfolio (MP)", layout="wide")
-    st.title("Manage Portfolio (MP) — Asset Revesting Dashboard")
+    st.title("Manage Portfolio (MP) — Long-Term Asset Revesting Dashboard")
 
     config = load_config()
     w_params = config["whipsaw_params"]
@@ -598,19 +665,19 @@ def main():
     watchlist_universe = config["watchlist_universe"]
 
     # Sidebar controls
-    st.sidebar.header("Institutional Risk & VIX Thresholds")
+    st.sidebar.header("Long-Term Risk & VIX Thresholds")
     vix_thresh = st.sidebar.slider(
         "VIX Risk Threshold",
         15.0,
         40.0,
-        float(w_params.get("vix_warning_level", 22.0)),
+        float(w_params.get("vix_warning_level", 24.0)),
         1.0,
     )
     lookback = st.sidebar.slider(
-        "Momentum Lookback (Days)",
+        "Return / Trend Lookback (Days)",
         20,
-        126,
-        int(w_params.get("momentum_lookback_days", 63)),
+        252,
+        int(w_params.get("momentum_lookback_days", 126)),
         1,
     )
 
@@ -632,15 +699,15 @@ def main():
         max_d = st.sidebar.slider(
             f"[{profile_name}] Max Dist 50 SMA (%)",
             2.0,
-            20.0,
-            float(p_vals.get("max_dist_50sma_pct", 7.0)),
+            25.0,
+            float(p_vals.get("max_dist_50sma_pct", 10.0)),
             0.5,
         )
         r_vol = st.sidebar.slider(
             f"[{profile_name}] Min RVOL",
             0.5,
             2.5,
-            float(p_vals.get("rvol_threshold", 1.1)),
+            float(p_vals.get("rvol_threshold", 1.0)),
             0.1,
         )
         updated_profiles[profile_name] = {
@@ -679,7 +746,7 @@ def main():
 
     # 1. Macro Environment Gauges
     st.subheader(
-        "1. U.S. Macro Market Gauges (Weekly Trend Smoothing — Low Turnover Engine)"
+        "1. U.S. Macro Market Gauges (Weekly 10-EMA Regime — Long-Term Backdrop)"
     )
     col_vix, col_spy, col_qqq, col_dia = st.columns(4)
 
@@ -735,7 +802,7 @@ def main():
     # 2. Institutional Money Flow & Intermarket Ratio Engine
     st.subheader("2. Institutional Money Flow & Intermarket Ratio Engine")
     st.caption(
-        "Tracks real capital rotation, market breadth, risk sentiment, and credit conditions."
+        "Tracks structural capital flow, breadth, risk appetite, and credit spreads."
     )
 
     col1, col2, col3, col4, col5 = st.columns(5)
@@ -816,7 +883,7 @@ def main():
         macro_statuses, vix_risk_off, hyg_tlt["signal"], ig_spread["signal"]
     )
 
-    st.subheader("Conservative Allocation Guidance (Weekly)")
+    st.subheader("Long-Term Conservative Allocation Guidance")
     guide_col1, guide_col2, guide_col3 = st.columns(3)
     with guide_col1:
         st.metric("Suggested Equity Target", equity_target)
@@ -831,7 +898,7 @@ def main():
     st.subheader("3. Asset Class Rotation Queue (Ordered 1–9 Top-Down)")
     basis_choice = st.selectbox(
         "Est. Total Return Basis:",
-        ["Period (Lookback)", "Annualized Run-Rate"],
+        ["Annualized Run-Rate", "Period (Lookback)"],
         index=0,
     )
     return_mode = "annualized" if "Annualized" in basis_choice else "period"
