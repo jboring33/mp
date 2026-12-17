@@ -6,12 +6,14 @@ Built around a quantitative top-down asset revesting workflow:
 1. Macro Market Gauges (SPY, QQQ, DIA, ^VIX) evaluated on WEEKLY trends
    (10-week EMA + slope) → three-state regime (RISK-ON / CAUTION / RISK-OFF)
 2. Institutional Flow & Intermarket Ratio Engine:
-   - Equal-Weighted vs Cap-Weighted (RSP/SPY)
-   - Risk Appetite (XLY/XLP)
-   - High-Beta vs Low-Vol (SPHB/SPLV)
-   - Monetary Hedge (IAU/TLT)
-   - Credit Risk Appetite (HYG/TLT)   ← NEW
-3. Explicit conservative equity allocation guidance derived from the above.
+  - Equal-Weighted vs Cap-Weighted (RSP/SPY)
+  - Risk Appetite (XLY/XLP)
+  - High-Beta vs Low-Vol (SPHB/SPLV)
+  - Monetary Hedge (IAU/TLT)
+  - Credit Risk Appetite (HYG/TLT)
+3. Suggested Asset Class Rotation Universe (9 core asset classes):
+  - Short-term T-Bills, CLOs, Corporate Credit, 5-7 Year Treasuries,
+    TIPS, Metals, Dividends, Value, Growth
 4. Asset-Class-Specific Whipsaw Filters & Daily 20 EMA Trailing Stops.
 
 Persistent state and scan universes are maintained via `config.json`.
@@ -32,28 +34,66 @@ DEFAULT_CONFIG = {
         "momentum_lookback_days": 63,
     },
     "asset_profiles": {
-        "High-Beta": {"max_dist_50sma_pct": 12.0, "rvol_threshold": 1.3},
+        "Defensive": {"max_dist_50sma_pct": 5.0, "rvol_threshold": 0.9},
         "Core": {"max_dist_50sma_pct": 7.0, "rvol_threshold": 1.1},
+        "High-Beta": {"max_dist_50sma_pct": 12.0, "rvol_threshold": 1.3},
         "Commodity": {"max_dist_50sma_pct": 10.0, "rvol_threshold": 1.0},
     },
     "watchlist_universe": {
-        "XLK": {"name": "Technology SPDR", "benchmark": "SPY", "profile": "High-Beta"},
-        "XLF": {"name": "Financials SPDR", "benchmark": "SPY", "profile": "Core"},
-        "XLE": {"name": "Energy SPDR", "benchmark": "SPY", "profile": "Core"},
-        "XLV": {"name": "Healthcare SPDR", "benchmark": "SPY", "profile": "Core"},
-        "XLI": {"name": "Industrials SPDR", "benchmark": "SPY", "profile": "Core"},
-        "XLP": {"name": "Consumer Staples SPDR", "benchmark": "SPY", "profile": "Core"},
-        "XLU": {"name": "Utilities SPDR", "benchmark": "SPY", "profile": "Core"},
-        "XLRE": {"name": "Real Estate SPDR", "benchmark": "SPY", "profile": "Core"},
-        "XLC": {"name": "Communication Services", "benchmark": "SPY", "profile": "High-Beta"},
-        "XLY": {"name": "Consumer Discretionary", "benchmark": "SPY", "profile": "High-Beta"},
-        "XLB": {"name": "Materials SPDR", "benchmark": "SPY", "profile": "Core"},
-        "SMH": {"name": "Semiconductors ETF", "benchmark": "QQQ", "profile": "High-Beta"},
-        "IGV": {"name": "Software & Cloud ETF", "benchmark": "QQQ", "profile": "High-Beta"},
-        "CIBR": {"name": "Cybersecurity ETF", "benchmark": "QQQ", "profile": "High-Beta"},
-        "KRE": {"name": "Regional Banking ETF", "benchmark": "DIA", "profile": "Core"},
-        "IAU": {"name": "Gold / Precious Metals", "benchmark": "INDEPENDENT", "profile": "Commodity"},
-        "TLT": {"name": "Long-Term Treasuries", "benchmark": "INDEPENDENT", "profile": "Commodity"},
+        "SGOV": {
+            "asset_class": "Short-Term T-Bills",
+            "name": "iShares 0-3 Month Treasury",
+            "benchmark": "INDEPENDENT",
+            "profile": "Defensive",
+        },
+        "JAAA": {
+            "asset_class": "CLOs (Collateralized Loan Obligations)",
+            "name": "Janus Henderson AAA CLO",
+            "benchmark": "INDEPENDENT",
+            "profile": "Defensive",
+        },
+        "LQD": {
+            "asset_class": "Corporate Credit",
+            "name": "iShares Inv. Grade Corp Bond",
+            "benchmark": "INDEPENDENT",
+            "profile": "Core",
+        },
+        "IEI": {
+            "asset_class": "5-7 Year Treasuries",
+            "name": "iShares 3-7 Year Treasury",
+            "benchmark": "INDEPENDENT",
+            "profile": "Defensive",
+        },
+        "TIP": {
+            "asset_class": "TIPS",
+            "name": "iShares TIPS Bond ETF",
+            "benchmark": "INDEPENDENT",
+            "profile": "Defensive",
+        },
+        "IAU": {
+            "asset_class": "Metals",
+            "name": "iShares Gold Trust",
+            "benchmark": "INDEPENDENT",
+            "profile": "Commodity",
+        },
+        "SCHD": {
+            "asset_class": "Dividends",
+            "name": "Schwab U.S. Dividend Equity",
+            "benchmark": "SPY",
+            "profile": "Core",
+        },
+        "VTV": {
+            "asset_class": "Value",
+            "name": "Vanguard Value ETF",
+            "benchmark": "SPY",
+            "profile": "Core",
+        },
+        "VUG": {
+            "asset_class": "Growth",
+            "name": "Vanguard Growth ETF",
+            "benchmark": "QQQ",
+            "profile": "High-Beta",
+        },
     },
 }
 
@@ -84,7 +124,7 @@ def fetch_market_data(tickers):
             + [
                 "SPY", "QQQ", "DIA", "^VIX",
                 "RSP", "XLY", "XLP", "SPHB", "SPLV",
-                "IWM", "IAU", "TLT", "HYG",          # HYG added for credit signal
+                "IWM", "IAU", "TLT", "HYG",
             ]
         )
     )
@@ -135,10 +175,8 @@ def evaluate_macro_gauge_weekly(weekly_prices, benchmark_ticker, vix_level, vix_
     ema10 = ema10_series.iloc[-1]
     prev_ema10 = ema10_series.iloc[-2]
 
-    # Distance from EMA (used for "close to EMA" caution zone)
     dist_pct = abs(curr_price - ema10) / ema10 * 100
 
-    # High VIX forces at least CAUTION (and usually RISK-OFF)
     if vix_level >= vix_threshold:
         status = "RISK-OFF 🔴"
     elif curr_price < ema10:
@@ -146,7 +184,6 @@ def evaluate_macro_gauge_weekly(weekly_prices, benchmark_ticker, vix_level, vix_
     elif curr_price >= ema10 and ema10 > prev_ema10 and dist_pct > 0.8:
         status = "RISK-ON 🟢"
     else:
-        # Price still above EMA but momentum is fading or price is hugging the EMA
         status = "CAUTION 🟡"
 
     return status, curr_price, ema10, prev_ema10
@@ -181,7 +218,7 @@ def evaluate_ratio_pair(daily_prices, num_ticker, den_ticker, lookback=20):
     }
 
 
-def evaluate_sector_asset(
+def evaluate_rotation_asset(
     ticker,
     info,
     daily_prices,
@@ -190,9 +227,11 @@ def evaluate_sector_asset(
     macro_statuses,
     vix_risk_off,
 ):
-    """Audits an individual sector/sub-sector with asset-class-specific filters."""
+    """Audits an individual rotation asset class with asset-class-specific filters."""
+    asset_class = info.get("asset_class", info["name"])
     if ticker not in daily_prices.columns:
         return {
+            "Asset Class": asset_class,
             "Ticker": ticker,
             "Name": info["name"],
             "Benchmark": info["benchmark"],
@@ -224,28 +263,30 @@ def evaluate_sector_asset(
 
     bench_status = macro_statuses.get(benchmark, "RISK-ON 🟢")
 
-    # Governing index or VIX is risk-off → force cash for non-independent assets
+    # Governing index or VIX is risk-off → force cash for non-independent equity assets
     if ("RISK-OFF" in bench_status or vix_risk_off) and benchmark != "INDEPENDENT":
         return {
+            "Asset Class": asset_class,
             "Ticker": ticker,
             "Name": info["name"],
             "Benchmark": benchmark,
             "Price": f"${curr_price:.2f}",
             "20 EMA": f"${ema20:.2f}",
             "Status": "SIDELINES 💵",
-            "Action": "Move Capital to Cash",
+            "Action": "Rotate to T-Bills / CLOs",
             "Reason": f"Governing Index ({benchmark}) or VIX is Risk-Off",
         }
 
     if curr_price < ema20:
         return {
+            "Asset Class": asset_class,
             "Ticker": ticker,
             "Name": info["name"],
             "Benchmark": benchmark,
             "Price": f"${curr_price:.2f}",
             "20 EMA": f"${ema20:.2f}",
             "Status": "SELL 🔴",
-            "Action": "Exit Position / Avoid Entry",
+            "Action": "Exit / Reduce Allocation",
             "Reason": "Price below daily 20 EMA trailing filter",
         }
 
@@ -259,7 +300,7 @@ def evaluate_sector_asset(
             f"Overextended ({dist_from_50:.1f}% > {max_dist_pct}% from 50 SMA)"
         )
 
-    if v_series is not None and len(v_series) >= 20:
+    if v_series is not None and len(v_series) >= 20 and profile_key != "Defensive":
         recent_vol = v_series.iloc[-1]
         vol_20_avg = v_series.tail(20).mean()
         rvol = recent_vol / vol_20_avg if vol_20_avg > 0 else 1.0
@@ -273,10 +314,11 @@ def evaluate_sector_asset(
         reason_str = "; ".join(reasons)
     else:
         status_label = "BUY 🟢"
-        action = "Strong Technical Leadership Active"
+        action = "Active Rotation Candidate"
         reason_str = "All Macro & Trend Criteria Satisfied"
 
     return {
+        "Asset Class": asset_class,
         "Ticker": ticker,
         "Name": info["name"],
         "Benchmark": benchmark,
@@ -302,19 +344,19 @@ def get_allocation_guidance(macro_statuses, vix_risk_off, credit_signal):
     if vix_risk_off or risk_off_count >= 2:
         equity_target = "30–40%"
         stance = "Defensive"
-        note = "Multiple risk-off signals or elevated VIX → prioritize capital preservation."
+        note = "Multiple risk-off signals or elevated VIX → rotate toward Short-Term T-Bills, CLOs, & TIPS."
     elif risk_off_count == 1 or caution_count >= 2 or credit_bearish:
         equity_target = "50–60%"
         stance = "Cautious / Transitional"
-        note = "Mixed or deteriorating signals → reduce risk and raise cash/gold."
+        note = "Mixed or deteriorating signals → favor Dividends, Value, Metals, & Corporate Credit."
     elif risk_on_count >= 2 and not credit_bearish:
         equity_target = "70–80%"
         stance = "Constructive"
-        note = "Broad risk-on confirmation with healthy credit → normal equity exposure."
+        note = "Broad risk-on confirmation with healthy credit → allow fuller Growth, Value, & Dividend exposure."
     else:
         equity_target = "55–65%"
         stance = "Neutral / Watchful"
-        note = "No clear regime dominance → stay balanced and wait for confirmation."
+        note = "No clear regime dominance → stay balanced across core fixed income and equities."
 
     return equity_target, stance, note
 
@@ -357,13 +399,13 @@ def main():
         st.sidebar.subheader(f"{profile_name} Profile")
         max_d = st.sidebar.slider(
             f"[{profile_name}] Max Dist 50 SMA (%)",
-            3.0, 20.0,
+            2.0, 20.0,
             float(p_vals["max_dist_50sma_pct"]),
             0.5,
         )
         r_vol = st.sidebar.slider(
             f"[{profile_name}] Min RVOL",
-            0.8, 2.5,
+            0.5, 2.5,
             float(p_vals["rvol_threshold"]),
             0.1,
         )
@@ -463,7 +505,7 @@ def main():
     xly_xlp = evaluate_ratio_pair(daily_prices, "XLY", "XLP")
     sphb_splv = evaluate_ratio_pair(daily_prices, "SPHB", "SPLV")
     iau_tlt = evaluate_ratio_pair(daily_prices, "IAU", "TLT")
-    hyg_tlt = evaluate_ratio_pair(daily_prices, "HYG", "TLT")   # Credit signal
+    hyg_tlt = evaluate_ratio_pair(daily_prices, "HYG", "TLT")
 
     with col1:
         st.metric(
@@ -525,21 +567,25 @@ def main():
 
     st.caption(
         "Guidance is designed for a conservative, retired investor focused on protecting principal "
-        "while still participating in confirmed uptrends. Cash / short-duration bonds / gold make up the remainder."
+        "while still participating in confirmed uptrends. Fixed income / T-Bills / gold make up the remainder."
     )
 
     st.markdown("---")
 
     # ------------------------------------------------------------------
-    # 3. Sector & Sub-Sector Audit
+    # 3. Asset Class Rotation Candidates
     # ------------------------------------------------------------------
     st.subheader(
-        "3. Sector & Sub-Sector Audit (Relative Momentum & Benchmark Alignment)"
+        "3. Asset Class Rotation Audit (Suggested Rotation Universe)"
+    )
+    st.caption(
+        "Evaluates the 9 target asset classes ranked by relative momentum: "
+        "Short-term T-Bills, CLOs, Corporate Credit, 5-7 Year Treasuries, TIPS, Metals, Dividends, Value, and Growth."
     )
 
     results = []
     for ticker, info in watchlist_universe.items():
-        res = evaluate_sector_asset(
+        res = evaluate_rotation_asset(
             ticker,
             info,
             daily_prices,
@@ -567,7 +613,7 @@ def main():
         df_results = df_results.sort_values(by="Momentum (%)", ascending=False)
 
     cols = [
-        "Ticker", "Name", "Benchmark", "Price", "20 EMA",
+        "Asset Class", "Ticker", "Name", "Benchmark", "Price", "20 EMA",
         "Momentum (%)", "Status", "Action", "Reason",
     ]
     df_results = df_results[[c for c in cols if c in df_results.columns]]
