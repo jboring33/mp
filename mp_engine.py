@@ -1,5 +1,5 @@
 """
-mp_engine.py — Core calculation & 9-tier rotation engine for MP.py
+mp_engine.py — Core calculation & 10-tier rotation engine for MP.py / app.py
 """
 
 import json
@@ -10,10 +10,11 @@ import streamlit as st
 import yfinance as yf
 
 CONFIG_FILE = "config.json"
-TOP_5_TICKERS = ["SGOV", "JAAA", "LQD", "IEI", "TIP"]
+CASH_TICKERS = {"SGOV", "JPST", "JAAA"}
 
 DEFAULT_PA_RULES = {
     "SGOV": "CASH_STABLE",
+    "JPST": "CASH_STABLE",
     "JAAA": "CASH_STABLE",
     "LQD": "SMA50_TREND",
     "IEI": "SMA50_TREND",
@@ -26,7 +27,8 @@ DEFAULT_PA_RULES = {
 
 DEFAULT_DURATIONS = {
     "SGOV": 0.11,
-    "JAAA": 0.35,
+    "JPST": 0.57,
+    "JAAA": 0.22,
     "LQD": 7.55,
     "IEI": 4.23,
     "TIP": 6.22,
@@ -40,8 +42,14 @@ ROTATION_MATRIX_SPECS = {
     "SGOV": (
         "CASH_STABLE",
         "ANY",
-        "Hiking rates or risk-off; dry powder anchor",
+        "Hiking rates or risk-off; zero-credit-risk dry powder anchor",
         "Rate cuts + risk-on where higher-score sleeves clear",
+    ),
+    "JPST": (
+        "CASH_STABLE",
+        "ANY",
+        "Diversified ultra-short IG carry between SGOV and JAAA",
+        "3M NAV drop > 1%, or higher-scoring JAAA / non-cash tiers clear for DCA",
     ),
     "JAAA": (
         "CASH_STABLE",
@@ -200,7 +208,7 @@ def parse_yield_pct(yield_str):
         return 0.0
 
 
-def compute_est_total_return(p_series, yield_str, lookback_days=126, mode="annualized"):
+def compute_est_total_return(p_series, yield_str, lookback_days=63, mode="annualized"):
     if p_series is None or len(p_series) <= lookback_days:
         return "—", None
     start_p, end_p = float(p_series.iloc[-lookback_days - 1]), float(p_series.iloc[-1])
@@ -208,7 +216,11 @@ def compute_est_total_return(p_series, yield_str, lookback_days=126, mode="annua
         return "—", None
     price_ret = ((end_p - start_p) / start_p) * 100.0
     ann_yield = parse_yield_pct(yield_str)
-    est = ann_yield + price_ret * (252.0 / lookback_days) if mode == "annualized" else ann_yield * (lookback_days / 252.0) + price_ret
+    est = (
+        ann_yield + price_ret * (252.0 / lookback_days)
+        if mode == "annualized"
+        else ann_yield * (lookback_days / 252.0) + price_ret
+    )
     return f"{est:+.2f}%", est
 
 
@@ -220,7 +232,7 @@ def evaluate_fed_rate_regime(daily_prices):
     irx_now, irx_50 = float(irx.iloc[-1]), float(irx.rolling(50).mean().iloc[-1])
     tnx_now, tnx_50 = float(tnx.iloc[-1]), float(tnx.rolling(50).mean().iloc[-1])
     if irx_now > irx_50 and tnx_now > tnx_50:
-        return "HIKING 🔴", irx_now, tnx_now, "Rates > 50-SMA: gate long duration (LQD); favor SGOV/JAAA"
+        return "HIKING 🔴", irx_now, tnx_now, "Rates > 50-SMA: gate long duration (LQD); favor SGOV/JPST/JAAA"
     if irx_now < irx_50 and tnx_now < tnx_50:
         return "FALLING 🟢", irx_now, tnx_now, "Rates < 50-SMA: duration tailwind supports LQD, IEI, TIP"
     return "MIXED 🟡", irx_now, tnx_now, "Rates diverging: rely on credit spreads and MA trend"
@@ -255,7 +267,11 @@ def evaluate_ratio_pair(daily_prices, num, den, lookback=20):
     curr, prev = float(ratio.iloc[-1]), float(ratio.iloc[-lookback])
     roc = ((curr - prev) / prev) * 100.0 if prev else 0.0
     ema20 = float(ratio.ewm(span=20, adjust=False).mean().iloc[-1])
-    return {"ratio": round(curr, 4), "roc_20": round(roc, 2), "signal": "BULLISH 🟢" if curr >= ema20 else "BEARISH 🔴"}
+    return {
+        "ratio": round(curr, 4),
+        "roc_20": round(roc, 2),
+        "signal": "BULLISH 🟢" if curr >= ema20 else "BEARISH 🔴",
+    }
 
 
 def _detect_crossover(fast, slow, win=10):
@@ -293,7 +309,7 @@ def compute_mas_and_crossovers(p_series, win=10):
 def evaluate_rotation_asset(
     ticker, info, daily_prices, yields_map, macro_statuses, vix_risk_off,
     rate_regime, hyg_tlt, ig_spread, clo_vs_ig, xly_xlp, sphb_splv,
-    lookback_days=126, return_mode="annualized",
+    lookback_days=63, return_mode="annualized",
 ):
     priority = int(info.get("priority", 99))
     asset_class = str(info.get("asset_class", ticker))
@@ -344,7 +360,7 @@ def evaluate_rotation_asset(
         score += 1.0
     if ticker in ("IEI", "TIP") and falling:
         score += 1.5
-    if ticker in ("SGOV", "JAAA") and hiking:
+    if ticker in CASH_TICKERS and hiking:
         score += 1.5
 
     veto = None
@@ -387,19 +403,19 @@ def compute_rotation_direction(df_results, macro_statuses, vix_risk_off, rate_re
 
     eligible = df_results[df_results["Signal Gate"] == "SAFE TO ROTATE"]
     if eligible.empty:
-        return "SHIFT DEFENSIVE → SGOV / JAAA", "No non-cash sleeves cleared all gates; protect NAV."
+        return "SHIFT DEFENSIVE → SGOV / JPST / JAAA", "No non-cash sleeves cleared all gates; protect NAV."
 
     top = eligible.sort_values(["Score", "Priority"], ascending=[False, True]).iloc[0]
     prio, ticker = int(top["Priority"]), top["Ticker"]
 
     if vix_risk_off or risk_off_cnt >= 2:
         return f"SHIFT DEFENSIVE → {ticker} (Tier {prio})", "Macro/VIX risk-off overrides lower-tier chase."
-    if prio >= 7 and not credit_bearish:
+    if prio >= 8 and not credit_bearish:
         return f"SHIFT UP-TIER EQUITY → {ticker} (Tier {prio})", "Weekly macro, credit, and 200-SMA trends support equities."
-    if prio == 6:
-        return "TILT HEDGE → IAU (Tier 6)", "Metals cleared 200-SMA while equities/credit remain gated."
-    if hiking and prio in (3, 4, 5):
-        return "STAY SHORT / FLOATING → JAAA / SGOV", "Fed hiking favors short/floating carry over duration."
+    if prio == 7:
+        return "TILT HEDGE → IAU (Tier 7)", "Metals cleared 200-SMA while equities/credit remain gated."
+    if hiking and prio in (4, 5, 6):
+        return "STAY SHORT / FLOATING → JAAA / JPST / SGOV", "Fed hiking favors short/floating carry over duration."
     return f"HOLD / ROTATE TO {ticker} (Tier {prio})", "Highest-scoring sleeve within current regime caps."
 
 
@@ -427,18 +443,24 @@ def compute_regime_caps(macro_statuses, vix_risk_off, rate_regime, ig_spread_sig
     risk_off_cnt = sum(1 for s in macro_statuses.values() if "RISK-OFF" in s)
     caution_cnt = sum(1 for s in macro_statuses.values() if "CAUTION" in s)
     credit_bearish = "BEARISH" in ig_spread_signal
-    eq_cap = 0.35 if (vix_risk_off or risk_off_cnt >= 2) else (0.55 if (risk_off_cnt == 1 or caution_cnt >= 2 or credit_bearish) else 0.75)
+    eq_cap = (
+        0.35 if (vix_risk_off or risk_off_cnt >= 2)
+        else (0.55 if (risk_off_cnt == 1 or caution_cnt >= 2 or credit_bearish) else 0.75)
+    )
     lqd_cap = 0.0 if credit_bearish else (0.15 if "HIKING" in rate_regime else 0.35)
     return eq_cap, lqd_cap
 
 
 def scores_to_target_weights(df_results, macro_statuses, vix_risk_off, rate_regime, ig_spread_signal, tau=5.0):
     eq_tickers = {"SCHD", "VTV", "VUG"}
-    def_tickers = {"SGOV", "JAAA", "IEI", "TIP", "IAU"}
+    def_tickers = {"SGOV", "JPST", "JAAA", "IEI", "TIP", "IAU"}
     eq_cap, lqd_cap = compute_regime_caps(macro_statuses, vix_risk_off, rate_regime, ig_spread_signal)
 
     records = df_results.to_dict("records")
-    eligible = [r for r in records if "ROTATE OUT" not in str(r.get("Action", "")) and r.get("Signal Gate") != "N/A"]
+    eligible = [
+        r for r in records
+        if "ROTATE OUT" not in str(r.get("Action", "")) and r.get("Signal Gate") != "N/A"
+    ]
     weights = {r["Ticker"]: 0.0 for r in records}
 
     def _softmax(rows):
