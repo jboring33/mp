@@ -32,19 +32,30 @@ def _persist_whipsaw_params(cfg, vix_thresh, lookback):
         eng.save_config(cfg)
 
 
-def _apply_risk_off_cash_park(df_results, target_weights, broad_risk_off):
+def _apply_risk_off_cash_park(df_results, target_weights, broad_risk_off, credit_bullish=False):
     """
-    If broad markets are RISK-OFF, parks 100% of Target (%) in cash-type tickers
-    (SGOV / JPST / JAAA) and sets non-cash tickers to 0% until conditions clear.
+    When broad markets are RISK-OFF, parks 100% of deployable Target (%) in cash sleeves
+    (SGOV / JPST / JAAA) and keeps non-cash sleeves at 0%.
+    When credit_bullish is True (LQD/IEF and HYG/TLT both BULLISH), excludes SGOV
+    from the active park pool (keeping SGOV only as a fallback if no other cash sleeve
+    is eligible).
     """
     if not broad_risk_off:
         return target_weights
 
     parked = {t: 0.0 for t in target_weights}
+    active_cash = CASH_TICKERS - {"SGOV"} if credit_bullish else CASH_TICKERS
+
     cash_elig = [
         r for _, r in df_results.iterrows()
-        if r["Ticker"] in CASH_TICKERS and "ROTATE OUT" not in str(r["Action"])
+        if r["Ticker"] in active_cash and "ROTATE OUT" not in str(r["Action"])
     ]
+    if not cash_elig and credit_bullish:
+        cash_elig = [
+            r for _, r in df_results.iterrows()
+            if r["Ticker"] == "SGOV" and "ROTATE OUT" not in str(r["Action"])
+        ]
+
     if cash_elig:
         raw_sum = sum(target_weights.get(r["Ticker"], 0.0) for r in cash_elig)
         if raw_sum > 0:
@@ -207,7 +218,13 @@ def main():
     raw_weights = eng.scores_to_target_weights(
         df_results, macro_statuses, vix_risk_off, rate_regime, ig_spread["signal"]
     )
-    final_weights = _apply_risk_off_cash_park(df_results, raw_weights, broad_risk_off)
+    credit_bullish = (
+        "BULLISH" in str(ig_spread.get("signal", ""))
+        and "BULLISH" in str(hyg_tlt.get("signal", ""))
+    )
+    final_weights = _apply_risk_off_cash_park(
+        df_results, raw_weights, broad_risk_off, credit_bullish=credit_bullish
+    )
 
     # Pull Rotate In / Rotate Out commentary from the engine's matrix builder
     df_matrix = eng.build_matrix_df(df_results)[
@@ -226,9 +243,10 @@ def main():
     )
 
     if broad_risk_off:
+        sgov_note = " (SGOV set to 0% — credit bullish)" if credit_bullish else ""
         st.warning(
             f"**CASH PARK ACTIVE (Risk-Off):** {direction} — Broad markets are defensive "
-            f"({risk_off_count}/3 weekly gauges Risk-Off, VIX {vix_level:.2f}). "
+            f"({risk_off_count}/3 weekly gauges Risk-Off, VIX {vix_level:.2f}){sgov_note}. "
             "Hold **JAAA / JPST / SGOV / T-Bill** and keep non-cash Target (%) at **0%** until conditions clear for DCA."
         )
     else:
