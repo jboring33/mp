@@ -183,12 +183,17 @@ def fetch_market_data(tickers):
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_30d_yields(tickers):
+    """Live-only yield lookup via yfinance; returns '—' when unavailable."""
     out = {}
     for t in tickers:
         formatted = "—"
         try:
             info = yf.Ticker(t).info or {}
-            raw = info.get("yield") or info.get("trailingAnnualDividendYield") or info.get("dividendYield")
+            raw = (
+                info.get("yield")
+                or info.get("trailingAnnualDividendYield")
+                or info.get("dividendYield")
+            )
             if raw is not None and float(raw) > 0:
                 val = float(raw)
                 pct = val * 100.0 if val <= 0.35 else val
@@ -216,11 +221,10 @@ def compute_est_total_return(p_series, yield_str, lookback_days=63, mode="annual
         return "—", None
     price_ret = ((end_p - start_p) / start_p) * 100.0
     ann_yield = parse_yield_pct(yield_str)
-    est = (
-        ann_yield + price_ret * (252.0 / lookback_days)
-        if mode == "annualized"
-        else ann_yield * (lookback_days / 252.0) + price_ret
-    )
+    if mode == "annualized":
+        est = ann_yield + price_ret * (252.0 / lookback_days)
+    else:
+        est = ann_yield * (lookback_days / 252.0) + price_ret
     return f"{est:+.2f}%", est
 
 
@@ -242,18 +246,25 @@ def evaluate_macro_gauge_weekly(weekly_prices, bench, vix_level, vix_thresh):
     if weekly_prices.empty or bench not in weekly_prices.columns:
         return "RISK-OFF 🔴", 0.0, 0.0
     s = weekly_prices[bench].dropna()
-    if len(s) < 12:
+    if len(s) < 13:
         return "RISK-OFF 🔴", 0.0, 0.0
+
     curr = float(s.iloc[-1])
+    prev = float(s.iloc[-2])
     ema10_s = s.ewm(span=10, adjust=False).mean()
-    ema10, prev_ema10 = float(ema10_s.iloc[-1]), float(ema10_s.iloc[-2])
+    ema10 = float(ema10_s.iloc[-1])
+    prev_ema10 = float(ema10_s.iloc[-2])
+    prev2_ema10 = float(ema10_s.iloc[-3])
     dist = abs(curr - ema10) / ema10 * 100.0 if ema10 else 0.0
+
     if vix_level >= vix_thresh or curr < ema10:
         status = "RISK-OFF 🔴"
     elif curr >= ema10 and ema10 > prev_ema10 and dist > 0.8:
-        status = "RISK-ON 🟢"
+        was_already_on = (prev >= prev_ema10) and (prev_ema10 > prev2_ema10)
+        status = "RISK-ON 🟢" if was_already_on else "CONFIRM 🟡"
     else:
-        status = "CAUTION 🔴"
+        status = "CAUTION 🟡"
+
     return status, curr, ema10
 
 
@@ -451,42 +462,4 @@ def compute_regime_caps(macro_statuses, vix_risk_off, rate_regime, ig_spread_sig
     return eq_cap, lqd_cap
 
 
-def scores_to_target_weights(df_results, macro_statuses, vix_risk_off, rate_regime, ig_spread_signal, tau=5.0):
-    eq_tickers = {"SCHD", "VTV", "VUG"}
-    def_tickers = {"SGOV", "JPST", "JAAA", "IEI", "TIP", "IAU"}
-    eq_cap, lqd_cap = compute_regime_caps(macro_statuses, vix_risk_off, rate_regime, ig_spread_signal)
-
-    records = df_results.to_dict("records")
-    eligible = [
-        r for r in records
-        if "ROTATE OUT" not in str(r.get("Action", "")) and r.get("Signal Gate") != "N/A"
-    ]
-    weights = {r["Ticker"]: 0.0 for r in records}
-
-    def _softmax(rows):
-        scores = np.array([float(r["Score"]) for r in rows], dtype=float)
-        exps = np.exp((scores - np.max(scores)) / tau)
-        return {r["Ticker"]: float(p) for r, p in zip(rows, exps / np.sum(exps))}
-
-    eq_elig = [r for r in eligible if r["Ticker"] in eq_tickers]
-    eq_used = 0.0
-    if eq_elig:
-        eq_used = min(eq_cap, 0.15 * len(eq_elig))
-        for t, p in _softmax(eq_elig).items():
-            weights[t] = eq_used * p
-
-    lqd_used = 0.0
-    if lqd_cap > 0 and any(r["Ticker"] == "LQD" for r in eligible):
-        lqd_used = min(lqd_cap, max(0.0, 1.0 - eq_used) * 0.40)
-        weights["LQD"] = lqd_used
-
-    rem = max(0.0, 1.0 - eq_used - lqd_used)
-    def_elig = [r for r in eligible if r["Ticker"] in def_tickers]
-    if def_elig:
-        for t, p in _softmax(def_elig).items():
-            weights[t] = rem * p
-    else:
-        weights["SGOV"] = weights.get("SGOV", 0.0) + rem
-
-    total = sum(weights.values())
-    return {k: v / total for k, v in weights.items()} if total > 0 else weights
+def scores_to_target_weights(df_results, macro_statuses,
