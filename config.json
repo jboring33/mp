@@ -28,7 +28,9 @@
             "name": "iShares 0-3 Month Treasury",
             "benchmark": "INDEPENDENT",
             "profile": "Defensive",
-            "min_regime": "ANY"
+            "min_regime": "ANY",
+            "pa_rule": "CASH_STABLE",
+            "duration_yrs": 0.11
         },
         "JAAA": {
             "priority": 2,
@@ -36,7 +38,9 @@
             "name": "Janus Henderson AAA CLO",
             "benchmark": "INDEPENDENT",
             "profile": "Defensive",
-            "min_regime": "ANY"
+            "min_regime": "ANY",
+            "pa_rule": "CASH_STABLE",
+            "duration_yrs": 0.35
         },
         "LQD": {
             "priority": 3,
@@ -44,7 +48,9 @@
             "name": "iShares Inv. Grade Corp Bond",
             "benchmark": "INDEPENDENT",
             "profile": "Core",
-            "min_regime": "CREDIT_OK"
+            "min_regime": "CREDIT_OK",
+            "pa_rule": "SMA50_TREND",
+            "duration_yrs": 7.55
         },
         "IEI": {
             "priority": 4,
@@ -52,7 +58,9 @@
             "name": "iShares 3-7 Year Treasury",
             "benchmark": "INDEPENDENT",
             "profile": "Defensive",
-            "min_regime": "ANY"
+            "min_regime": "ANY",
+            "pa_rule": "SMA50_TREND",
+            "duration_yrs": 4.23
         },
         "TIP": {
             "priority": 5,
@@ -60,7 +68,9 @@
             "name": "iShares TIPS Bond ETF",
             "benchmark": "INDEPENDENT",
             "profile": "Defensive",
-            "min_regime": "ANY"
+            "min_regime": "ANY",
+            "pa_rule": "SMA50_TREND",
+            "duration_yrs": 6.22
         },
         "IAU": {
             "priority": 6,
@@ -68,7 +78,9 @@
             "name": "iShares Gold Trust",
             "benchmark": "INDEPENDENT",
             "profile": "Commodity",
-            "min_regime": "ANY"
+            "min_regime": "ANY",
+            "pa_rule": "SMA200_TREND",
+            "duration_yrs": 0.0
         },
         "SCHD": {
             "priority": 7,
@@ -76,7 +88,9 @@
             "name": "Schwab U.S. Dividend Equity",
             "benchmark": "SPY",
             "profile": "Core",
-            "min_regime": "EQUITY_CAUTIOUS"
+            "min_regime": "EQUITY_CAUTIOUS",
+            "pa_rule": "SMA200_TREND",
+            "duration_yrs": 0.0
         },
         "VTV": {
             "priority": 8,
@@ -84,7 +98,9 @@
             "name": "Vanguard Value ETF",
             "benchmark": "SPY",
             "profile": "Core",
-            "min_regime": "EQUITY_CAUTIOUS"
+            "min_regime": "EQUITY_CAUTIOUS",
+            "pa_rule": "SMA200_TREND",
+            "duration_yrs": 0.0
         },
         "VUG": {
             "priority": 9,
@@ -92,7 +108,9 @@
             "name": "Vanguard Growth ETF",
             "benchmark": "QQQ",
             "profile": "High-Beta",
-            "min_regime": "EQUITY_RISK_ON"
+            "min_regime": "EQUITY_RISK_ON",
+            "pa_rule": "SMA200_TREND",
+            "duration_yrs": 0.0
         }
     }
 }
