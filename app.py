@@ -1,12 +1,11 @@
 """
-MP.py — Final Streamlit UI for Manage Portfolio (MP)
------------------------------------------------------
-Wired to mp_engine.py and config.json (preserving pa_rule and duration_yrs).
+MP.py — Streamlined Streamlit UI for Manage Portfolio (MP)
+----------------------------------------------------------
+Wired to mp_engine.py and config.json.
 Layout:
 1. U.S. Macro Market Gauges (Weekly 10-EMA)
 2. Credit Spreads & Fed Rate Monitor (^IRX, ^TNX)
-3. Rotation Direction Banner & 9-Tier Rotation Matrix
-4. MP Rotation Queue Table (1-9)
+3. Unified 9-Tier Rotation Table (combines former Sections 3 & 4)
 """
 
 import os
@@ -15,6 +14,7 @@ import streamlit as st
 import mp_engine as eng
 
 PORTFOLIO_VALUE = 287_000.0
+CASH_TICKERS = {"SGOV", "JAAA"}
 
 
 def _persist_whipsaw_params(cfg, vix_thresh, lookback):
@@ -32,11 +32,41 @@ def _persist_whipsaw_params(cfg, vix_thresh, lookback):
         eng.save_config(cfg)
 
 
+def _apply_risk_off_cash_park(df_results, target_weights, broad_risk_off):
+    """
+    If broad markets are RISK-OFF, parks 100% of Target ($) in cash-type tickers
+    (SGOV/JAAA) and sets non-cash tickers to $0 until conditions turn favorable.
+    """
+    if not broad_risk_off:
+        return target_weights
+
+    parked = {t: 0.0 for t in target_weights}
+    cash_elig = [
+        r for _, r in df_results.iterrows()
+        if r["Ticker"] in CASH_TICKERS and "ROTATE OUT" not in str(r["Action"])
+    ]
+    if cash_elig:
+        # Weight eligible cash tickers proportionally by their internal engine weight
+        raw_sum = sum(target_weights.get(r["Ticker"], 0.0) for r in cash_elig)
+        if raw_sum > 0:
+            for r in cash_elig:
+                t = r["Ticker"]
+                parked[t] = target_weights.get(t, 0.0) / raw_sum
+        else:
+            even = 1.0 / len(cash_elig)
+            for r in cash_elig:
+                parked[r["Ticker"]] = even
+    else:
+        parked["SGOV"] = 1.0
+
+    return parked
+
+
 def main():
     st.set_page_config(page_title="Manage Portfolio (MP)", layout="wide")
     st.title("Manage Portfolio (MP) — Long-Term Asset Revesting Dashboard")
     st.caption(
-        "Portfolio baseline: $287,000 | Active lock: $50,000 US T-Bill (4.41% YTM) maturing April 1, 2027"
+        "Portfolio baseline: $287,000 | Current park: JAAA + JPST + $50,000 T-Bill (4.41% YTM, matures 4/1/27)"
     )
 
     cfg = eng.load_config()
@@ -94,7 +124,11 @@ def main():
         st.warning("Market data returned empty from Yahoo Finance. Try refreshing.")
         return
 
-    vix_series = daily_prices["^VIX"].dropna() if "^VIX" in daily_prices.columns else pd.Series(dtype=float)
+    vix_series = (
+        daily_prices["^VIX"].dropna()
+        if "^VIX" in daily_prices.columns
+        else pd.Series(dtype=float)
+    )
     vix_level = float(vix_series.iloc[-1]) if not vix_series.empty else 15.0
     vix_risk_off = vix_level >= vix_thresh
 
@@ -104,6 +138,9 @@ def main():
     qqq_s, qqq_p, qqq_e = eng.evaluate_macro_gauge_weekly(weekly_prices, "QQQ", vix_level, vix_thresh)
     dia_s, dia_p, dia_e = eng.evaluate_macro_gauge_weekly(weekly_prices, "DIA", vix_level, vix_thresh)
     macro_statuses = {"SPY": spy_s, "QQQ": qqq_s, "DIA": dia_s}
+
+    risk_off_count = sum(1 for s in macro_statuses.values() if "RISK-OFF" in s)
+    broad_risk_off = vix_risk_off or risk_off_count >= 2
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric(
@@ -136,7 +173,7 @@ def main():
 
     st.markdown("---")
 
-    # Evaluate all 9 rotation tiers
+    # Run all internal math in mp_engine.py
     results = [
         eng.evaluate_rotation_asset(
             t,
@@ -158,78 +195,65 @@ def main():
     ]
     df_results = pd.DataFrame(results).sort_values("Priority", ascending=True).reset_index(drop=True)
 
-    target_weights = eng.scores_to_target_weights(
+    raw_weights = eng.scores_to_target_weights(
         df_results, macro_statuses, vix_risk_off, rate_regime, ig_spread["signal"]
     )
-    df_results["Target Weight"] = df_results["Ticker"].map(
-        lambda t: f"{target_weights.get(t, 0.0) * 100:.1f}%"
-    )
-    df_results["Target ($)"] = df_results["Ticker"].map(
-        lambda t: f"${target_weights.get(t, 0.0) * PORTFOLIO_VALUE:,.0f}"
+    final_weights = _apply_risk_off_cash_park(df_results, raw_weights, broad_risk_off)
+
+    # Pull Rotate In / Rotate Out commentary from the engine's matrix builder
+    df_matrix = eng.build_matrix_df(df_results)[
+        ["Ticker", "Rotate In When", "Rotate Out / Gate When"]
+    ].rename(columns={"Rotate In When": "Rotate In", "Rotate Out / Gate When": "Rotate Out"})
+
+    df_view = df_results.merge(df_matrix, on="Ticker", how="left")
+    df_view["Target ($)"] = df_view["Ticker"].map(
+        lambda t: f"${final_weights.get(t, 0.0) * PORTFOLIO_VALUE:,.0f}"
     )
 
-    # 3. Rotation Direction Banner & 9-Tier Matrix (above the queue)
+    # 3. Unified Rotation Direction & 9-Tier Decision Table
+    st.subheader("3. Rotation Direction & 9-Tier Decision Table")
     direction, rationale = eng.compute_rotation_direction(
         df_results, macro_statuses, vix_risk_off, rate_regime, ig_spread["signal"]
     )
-    eq_cap, lqd_cap = eng.compute_regime_caps(
-        macro_statuses, vix_risk_off, rate_regime, ig_spread["signal"]
-    )
 
-    st.subheader("3. Rotation Direction & 9-Tier Matrix")
-    st.info(
-        f"**Required Direction:** {direction} — {rationale} "
-        f"*(Regime Caps: Equity {eq_cap * 100:.0f}%, LQD {lqd_cap * 100:.0f}%)*"
-    )
-    st.dataframe(eng.build_matrix_df(df_results), use_container_width=True, hide_index=True)
+    if broad_risk_off:
+        st.warning(
+            f"**CASH PARK ACTIVE (Risk-Off):** {direction} — Broad markets are defensive "
+            f"({risk_off_count}/3 weekly gauges Risk-Off, VIX {vix_level:.2f}). "
+            "Hold **JAAA / JPST / T-Bill** and keep non-cash Target ($) at **$0** until conditions clear for DCA."
+        )
+    else:
+        st.success(
+            f"**DCA ALLOWED:** {direction} — {rationale} "
+            "Broad market gates have cleared; scale gradually into Target ($) allocations."
+        )
 
-    st.markdown("---")
-
-    # 4. MP Rotation Queue Table (at the bottom)
-    st.subheader("4. MP Rotation Queue (1–9)")
-    cols = [
+    keep_cols = [
         "Priority",
-        "Asset Class",
         "Ticker",
-        "Name",
+        "Asset Class",
         "30 Day Yield",
         "Est. Total Return",
-        "Score",
-        "Target Weight",
-        "Target ($)",
         "Action",
-        "Signal Gate",
-        "Price",
-        "20 EMA",
-        "50 SMA",
-        "200 SMA",
-        "20/50 Crossover",
-        "50/200 Crossover",
-        "Reason",
+        "Target ($)",
+        "Rotate In",
+        "Rotate Out",
     ]
-    df_queue = df_results[[c for c in cols if c in df_results.columns]]
+    df_table = df_view[keep_cols]
 
-    def style_gate(val):
+    def style_action(val):
         text = str(val)
-        if "SAFE TO ROTATE" in text or "ROTATE IN" in text:
+        if "ROTATE IN" in text:
             return "background-color: #d4edda; color: #155724; font-weight: bold;"
         if "ROTATE OUT" in text:
             return "background-color: #f8d7da; color: #721c24; font-weight: bold;"
         return "background-color: #fff3cd; color: #856404; font-weight: bold;"
 
-    def style_cross(val):
-        text = str(val)
-        if "Bullish Cross" in text:
-            return "background-color: #d4edda; color: #155724; font-weight: bold;"
-        if "Bearish Cross" in text:
-            return "background-color: #f8d7da; color: #721c24; font-weight: bold;"
-        return ""
-
-    styled = (
-        df_queue.style.map(style_gate, subset=["Signal Gate", "Action"])
-        .map(style_cross, subset=["20/50 Crossover", "50/200 Crossover"])
+    st.dataframe(
+        df_table.style.map(style_action, subset=["Action"]),
+        use_container_width=True,
+        hide_index=True,
     )
-    st.dataframe(styled, use_container_width=True, hide_index=True)
 
 
 if __name__ == "__main__":
