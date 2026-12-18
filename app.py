@@ -35,7 +35,7 @@ def _persist_whipsaw_params(cfg, vix_thresh, lookback):
 def _apply_risk_off_cash_park(df_results, target_weights, broad_risk_off):
     """
     If broad markets are RISK-OFF, parks 100% of Target (%) in cash-type tickers
-    (SGOV / JPST / JAAA) and sets non-cash tickers to 0.0% until conditions clear.
+    (SGOV / JPST / JAAA) and sets non-cash tickers to 0% until conditions clear.
     """
     if not broad_risk_off:
         return target_weights
@@ -59,6 +59,15 @@ def _apply_risk_off_cash_park(df_results, target_weights, broad_risk_off):
         parked["SGOV"] = 1.0
 
     return parked
+
+
+def _macro_delta_color(status_str):
+    text = str(status_str)
+    if "RISK-OFF" in text:
+        return "inverse"
+    if "CONFIRM" in text or "CAUTION" in text:
+        return "off"
+    return "normal"
 
 
 def main():
@@ -149,9 +158,9 @@ def main():
         "RISK-OFF" if vix_risk_off else "RISK-ON",
         delta_color="inverse" if vix_risk_off else "off",
     )
-    c2.metric("SPY", f"${spy_p:.2f}", f"10W EMA: ${spy_e:.2f} | {spy_s}")
-    c3.metric("QQQ", f"${qqq_p:.2f}", f"10W EMA: ${qqq_e:.2f} | {qqq_s}")
-    c4.metric("DIA", f"${dia_p:.2f}", f"10W EMA: ${dia_e:.2f} | {dia_s}")
+    c2.metric("SPY", f"${spy_p:.2f}", f"10W EMA: ${spy_e:.2f} | {spy_s}", delta_color=_macro_delta_color(spy_s))
+    c3.metric("QQQ", f"${qqq_p:.2f}", f"10W EMA: ${qqq_e:.2f} | {qqq_s}", delta_color=_macro_delta_color(qqq_s))
+    c4.metric("DIA", f"${dia_p:.2f}", f"10W EMA: ${dia_e:.2f} | {dia_s}", delta_color=_macro_delta_color(dia_s))
 
     st.markdown("---")
 
@@ -165,7 +174,7 @@ def main():
     rate_regime, irx_now, tnx_now, rate_note = eng.evaluate_fed_rate_regime(daily_prices)
 
     r1, r2, r3, r4 = st.columns(4)
-    r1.metric("Fed Rate Monitor", rate_regime, f"13W: {irx_now:.2f}% | 10Y: {tnx_now:.2f}%")
+    r1.metric("Fed Rates (13W/10Y)", f"{irx_now:.2f}% / {tnx_now:.2f}%", rate_regime, delta_color="off")
     r2.metric("IG Credit (LQD/IEF)", f"{ig_spread['ratio']}", ig_spread["signal"])
     r3.metric("CLO vs IG (JAAA/LQD)", f"{clo_vs_ig['ratio']}", clo_vs_ig["signal"])
     r4.metric("HY Credit (HYG/TLT)", f"{hyg_tlt['ratio']}", hyg_tlt["signal"])
