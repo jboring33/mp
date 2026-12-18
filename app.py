@@ -13,8 +13,8 @@ import pandas as pd
 import streamlit as st
 import mp_engine as eng
 
-PORTFOLIO_VALUE = 287_000.0
-CASH_TICKERS = {"SGOV", "JAAA"}
+PORTFOLIO_VALUE = 1_000_000.0
+CASH_TICKERS = {"SGOV", "JPST", "JAAA"}
 
 
 def _persist_whipsaw_params(cfg, vix_thresh, lookback):
@@ -66,7 +66,8 @@ def main():
     st.set_page_config(page_title="Manage Portfolio (MP)", layout="wide")
     st.title("Manage Portfolio (MP) — Long-Term Asset Revesting Dashboard")
     st.caption(
-        "Portfolio baseline: $287,000 | Current park: JAAA + JPST + $50,000 T-Bill (4.41% YTM, matures 4/1/27)"
+        f"Portfolio baseline: ${PORTFOLIO_VALUE:,.0f} | "
+    "Active hold: JAAA + JPST + $50,000 T-Bill (4.41% YTM, matures 4/1/27)"
     )
 
     cfg = eng.load_config()
