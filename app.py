@@ -207,7 +207,7 @@ def main():
 
     df_view = df_results.merge(df_matrix, on="Ticker", how="left")
     df_view["Target (%)"] = df_view["Ticker"].map(
-        lambda t: f"{final_weights.get(t, 0.0) * 100:.1f}%"
+        lambda t: f"{final_weights.get(t, 0.0) * 100:.0f}%"
     )
 
     # 3. Unified Rotation Direction & 10-Tier Decision Table
@@ -220,7 +220,7 @@ def main():
         st.warning(
             f"**CASH PARK ACTIVE (Risk-Off):** {direction} — Broad markets are defensive "
             f"({risk_off_count}/3 weekly gauges Risk-Off, VIX {vix_level:.2f}). "
-            "Hold **JAAA / JPST / SGOV / T-Bill** and keep non-cash Target (%) at **0.0%** until conditions clear for DCA."
+            "Hold **JAAA / JPST / SGOV / T-Bill** and keep non-cash Target (%) at **0%** until conditions clear for DCA."
         )
     else:
         st.success(
