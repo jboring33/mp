@@ -32,18 +32,28 @@
             "pa_rule": "CASH_STABLE",
             "duration_yrs": 0.11
         },
-        "JAAA": {
+        "JPST": {
             "priority": 2,
+            "asset_class": "Ultra-Short IG Bond",
+            "name": "JPMorgan Ultra-Short Income",
+            "benchmark": "INDEPENDENT",
+            "profile": "Defensive",
+            "min_regime": "ANY",
+            "pa_rule": "CASH_STABLE",
+            "duration_yrs": 0.57
+        },
+        "JAAA": {
+            "priority": 3,
             "asset_class": "Collateralized Loan Obligations",
             "name": "Janus Henderson AAA CLO",
             "benchmark": "INDEPENDENT",
             "profile": "Defensive",
             "min_regime": "ANY",
             "pa_rule": "CASH_STABLE",
-            "duration_yrs": 0.35
+            "duration_yrs": 0.22
         },
         "LQD": {
-            "priority": 3,
+            "priority": 4,
             "asset_class": "Corporate Credit",
             "name": "iShares Inv. Grade Corp Bond",
             "benchmark": "INDEPENDENT",
@@ -53,7 +63,7 @@
             "duration_yrs": 7.55
         },
         "IEI": {
-            "priority": 4,
+            "priority": 5,
             "asset_class": "5-7 year t-bills",
             "name": "iShares 3-7 Year Treasury",
             "benchmark": "INDEPENDENT",
@@ -63,7 +73,7 @@
             "duration_yrs": 4.23
         },
         "TIP": {
-            "priority": 5,
+            "priority": 6,
             "asset_class": "TIPS",
             "name": "iShares TIPS Bond ETF",
             "benchmark": "INDEPENDENT",
@@ -73,7 +83,7 @@
             "duration_yrs": 6.22
         },
         "IAU": {
-            "priority": 6,
+            "priority": 7,
             "asset_class": "Metals",
             "name": "iShares Gold Trust",
             "benchmark": "INDEPENDENT",
@@ -83,7 +93,7 @@
             "duration_yrs": 0.0
         },
         "SCHD": {
-            "priority": 7,
+            "priority": 8,
             "asset_class": "Dividends",
             "name": "Schwab U.S. Dividend Equity",
             "benchmark": "SPY",
@@ -93,7 +103,7 @@
             "duration_yrs": 0.0
         },
         "VTV": {
-            "priority": 8,
+            "priority": 9,
             "asset_class": "Value",
             "name": "Vanguard Value ETF",
             "benchmark": "SPY",
@@ -103,7 +113,7 @@
             "duration_yrs": 0.0
         },
         "VUG": {
-            "priority": 9,
+            "priority": 10,
             "asset_class": "Growth",
             "name": "Vanguard Growth ETF",
             "benchmark": "QQQ",
