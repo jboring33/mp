@@ -1,11 +1,11 @@
 """
-MP.py — Streamlined Streamlit UI for Manage Portfolio (MP)
-----------------------------------------------------------
-Wired to mp_engine.py and config.json.
+app.py / MP.py — Streamlined Streamlit UI for Manage Portfolio (MP)
+--------------------------------------------------------------------
+Wired to mp_engine.py and the 10-ticker config.json (including JPST).
 Layout:
 1. U.S. Macro Market Gauges (Weekly 10-EMA)
 2. Credit Spreads & Fed Rate Monitor (^IRX, ^TNX)
-3. Unified 9-Tier Rotation Table (combines former Sections 3 & 4)
+3. Unified 10-Tier Rotation Direction & Decision Table
 """
 
 import os
@@ -34,8 +34,8 @@ def _persist_whipsaw_params(cfg, vix_thresh, lookback):
 
 def _apply_risk_off_cash_park(df_results, target_weights, broad_risk_off):
     """
-    If broad markets are RISK-OFF, parks 100% of Target ($) in cash-type tickers
-    (SGOV/JAAA) and sets non-cash tickers to $0 until conditions turn favorable.
+    If broad markets are RISK-OFF, parks 100% of Target (%) in cash-type tickers
+    (SGOV / JPST / JAAA) and sets non-cash tickers to 0.0% until conditions clear.
     """
     if not broad_risk_off:
         return target_weights
@@ -46,7 +46,6 @@ def _apply_risk_off_cash_park(df_results, target_weights, broad_risk_off):
         if r["Ticker"] in CASH_TICKERS and "ROTATE OUT" not in str(r["Action"])
     ]
     if cash_elig:
-        # Weight eligible cash tickers proportionally by their internal engine weight
         raw_sum = sum(target_weights.get(r["Ticker"], 0.0) for r in cash_elig)
         if raw_sum > 0:
             for r in cash_elig:
@@ -67,7 +66,7 @@ def main():
     st.title("Manage Portfolio (MP) — Long-Term Asset Revesting Dashboard")
     st.caption(
         f"Portfolio baseline: ${PORTFOLIO_VALUE:,.0f} | "
-    "Active hold: JAAA + JPST + $50,000 T-Bill (4.41% YTM, matures 4/1/27)"
+        "Active hold: JAAA + JPST + $50,000 T-Bill (4.41% YTM, matures 4/1/27)"
     )
 
     cfg = eng.load_config()
@@ -207,12 +206,12 @@ def main():
     ].rename(columns={"Rotate In When": "Rotate In", "Rotate Out / Gate When": "Rotate Out"})
 
     df_view = df_results.merge(df_matrix, on="Ticker", how="left")
-    df_view["Target ($)"] = df_view["Ticker"].map(
-        lambda t: f"${final_weights.get(t, 0.0) * PORTFOLIO_VALUE:,.0f}"
+    df_view["Target (%)"] = df_view["Ticker"].map(
+        lambda t: f"{final_weights.get(t, 0.0) * 100:.1f}%"
     )
 
-    # 3. Unified Rotation Direction & 9-Tier Decision Table
-    st.subheader("3. Rotation Direction & 9-Tier Decision Table")
+    # 3. Unified Rotation Direction & 10-Tier Decision Table
+    st.subheader("3. Rotation Direction & 10-Tier Decision Table")
     direction, rationale = eng.compute_rotation_direction(
         df_results, macro_statuses, vix_risk_off, rate_regime, ig_spread["signal"]
     )
@@ -221,12 +220,12 @@ def main():
         st.warning(
             f"**CASH PARK ACTIVE (Risk-Off):** {direction} — Broad markets are defensive "
             f"({risk_off_count}/3 weekly gauges Risk-Off, VIX {vix_level:.2f}). "
-            "Hold **JAAA / JPST / T-Bill** and keep non-cash Target ($) at **$0** until conditions clear for DCA."
+            "Hold **JAAA / JPST / SGOV / T-Bill** and keep non-cash Target (%) at **0.0%** until conditions clear for DCA."
         )
     else:
         st.success(
             f"**DCA ALLOWED:** {direction} — {rationale} "
-            "Broad market gates have cleared; scale gradually into Target ($) allocations."
+            "Broad market gates have cleared; scale gradually into Target (%) allocations."
         )
 
     keep_cols = [
@@ -236,7 +235,7 @@ def main():
         "30 Day Yield",
         "Est. Total Return",
         "Action",
-        "Target ($)",
+        "Target (%)",
         "Rotate In",
         "Rotate Out",
     ]
