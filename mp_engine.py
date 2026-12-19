@@ -469,3 +469,55 @@ def scores_to_target_weights(
     rate_regime,
     ig_spread_signal,
 ):
+    """Converts rotation scores & regime caps into normalized target weights."""
+    tickers = list(df_results["Ticker"]) if not df_results.empty else []
+    weights = {t: 0.0 for t in tickers}
+    if df_results.empty:
+        return weights
+
+    eq_cap, lqd_cap = compute_regime_caps(
+        macro_statuses, vix_risk_off, rate_regime, ig_spread_signal
+    )
+
+    raw = {}
+    for _, row in df_results.iterrows():
+        t = str(row["Ticker"])
+        action = str(row.get("Action", ""))
+        gate = str(row.get("Signal Gate", ""))
+        if "ROTATE OUT" in action:
+            raw[t] = 0.0
+            continue
+
+        score = float(row.get("Score", 0.0))
+        base = max(score, 0.5) if gate == "SAFE TO ROTATE" else (max(score, 0.1) * 0.25 if t in CASH_TICKERS else 0.0)
+        raw[t] = base
+
+    # Apply category caps to non-cash sleeves where possible
+    equity_tickers = [
+        str(r["Ticker"]) for _, r in df_results.iterrows()
+        if "EQUITY" in str(r.get("Asset Class", "")).upper()
+        or str(r["Ticker"]) in {"SCHD", "VTV", "VUG"}
+    ]
+    eq_sum = sum(raw.get(t, 0.0) for t in equity_tickers)
+    total_raw = sum(raw.values())
+    if total_raw > 0 and eq_sum > 0:
+        eq_share = eq_sum / total_raw
+        if eq_share > eq_cap and eq_cap > 0:
+            scale = (eq_cap * (total_raw - eq_sum)) / (eq_sum * max(1.0 - eq_cap, 1e-6))
+            for t in equity_tickers:
+                raw[t] *= scale
+
+    if "LQD" in raw and lqd_cap == 0.0:
+        raw["LQD"] = 0.0
+
+    total = sum(raw.values())
+    if total <= 0:
+        cash_elig = [t for t in tickers if t in CASH_TICKERS] or tickers
+        even = 1.0 / len(cash_elig)
+        for t in cash_elig:
+            weights[t] = even
+        return weights
+
+    for t in tickers:
+        weights[t] = raw.get(t, 0.0) / total
+    return
