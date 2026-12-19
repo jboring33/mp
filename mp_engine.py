@@ -10,6 +10,7 @@ import streamlit as st
 import yfinance as yf
 
 CONFIG_FILE = "config.json"
+SEC_YIELDS_OVERRIDE_FILE = "sec_yields_override.json"
 CASH_TICKERS = {"SGOV", "JPST", "JAAA"}
 
 DEFAULT_PA_RULES = {
@@ -145,6 +146,32 @@ def save_config(cfg):
         pass
 
 
+def _load_yield_overrides():
+    if not os.path.exists(SEC_YIELDS_OVERRIDE_FILE):
+        return {}
+    try:
+        with open(SEC_YIELDS_OVERRIDE_FILE, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict):
+            return {}
+        data = raw.get("yields", raw) if isinstance(raw.get("yields"), dict) else raw
+        out = {}
+        for k, v in data.items():
+            if isinstance(v, dict):
+                v = v.get("yield_30d") or v.get("yield") or v.get("value")
+            if v is None or v == "":
+                continue
+            if isinstance(v, (int, float)):
+                pct = float(v) * 100.0 if 0 < abs(float(v)) <= 0.35 else float(v)
+                out[str(k).upper()] = f"{pct:.2f}%"
+            else:
+                s = str(v).strip()
+                out[str(k).upper()] = s if s.endswith("%") else f"{s}%"
+        return out
+    except Exception:
+        return {}
+
+
 def _extract_field(df, field_name, tickers):
     if df is None or df.empty:
         return pd.DataFrame()
@@ -183,9 +210,14 @@ def fetch_market_data(tickers):
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_30d_yields(tickers):
-    """Live-only yield lookup via yfinance; returns '—' when unavailable."""
+    """Yield lookup using sec_yields_override.json when present, else yfinance."""
+    overrides = _load_yield_overrides()
     out = {}
     for t in tickers:
+        key = str(t).upper()
+        if key in overrides:
+            out[t] = overrides[key]
+            continue
         formatted = "—"
         try:
             info = yf.Ticker(t).info or {}
@@ -470,10 +502,11 @@ def scores_to_target_weights(
     ig_spread_signal,
 ):
     """Converts rotation scores & regime caps into normalized target weights."""
-    tickers = list(df_results["Ticker"]) if not df_results.empty else []
+    if df_results is None or df_results.empty or "Ticker" not in df_results.columns:
+        return {t: 1.0 / len(CASH_TICKERS) for t in CASH_TICKERS}
+
+    tickers = [str(t) for t in df_results["Ticker"]]
     weights = {t: 0.0 for t in tickers}
-    if df_results.empty:
-        return weights
 
     eq_cap, lqd_cap = compute_regime_caps(
         macro_statuses, vix_risk_off, rate_regime, ig_spread_signal
@@ -488,13 +521,17 @@ def scores_to_target_weights(
             raw[t] = 0.0
             continue
 
-        score = float(row.get("Score", 0.0))
-        base = max(score, 0.5) if gate == "SAFE TO ROTATE" else (max(score, 0.1) * 0.25 if t in CASH_TICKERS else 0.0)
-        raw[t] = base
+        score = float(row.get("Score", 0.0) or 0.0)
+        if gate == "SAFE TO ROTATE":
+            raw[t] = max(score, 0.5)
+        elif t in CASH_TICKERS:
+            raw[t] = max(score, 0.1) * 0.25
+        else:
+            raw[t] = 0.0
 
-    # Apply category caps to non-cash sleeves where possible
     equity_tickers = [
-        str(r["Ticker"]) for _, r in df_results.iterrows()
+        str(r["Ticker"])
+        for _, r in df_results.iterrows()
         if "EQUITY" in str(r.get("Asset Class", "")).upper()
         or str(r["Ticker"]) in {"SCHD", "VTV", "VUG"}
     ]
@@ -520,4 +557,4 @@ def scores_to_target_weights(
 
     for t in tickers:
         weights[t] = raw.get(t, 0.0) / total
-    return
+    return weights
