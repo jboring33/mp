@@ -38,9 +38,6 @@ def _apply_risk_off_cash_park(df_results, target_weights, broad_risk_off, credit
     """
     When broad markets are RISK-OFF, parks 100% of deployable Target (%) in cash sleeves
     (SGOV / JPST / JAAA) and keeps non-cash sleeves at 0%.
-    When credit_bullish is True (LQD/IEF and HYG/TLT both BULLISH), excludes SGOV
-    from the active park pool (keeping SGOV only as a fallback if no other cash sleeve
-    is eligible).
     """
     if not isinstance(target_weights, dict) or not target_weights:
         tickers = (
@@ -54,17 +51,12 @@ def _apply_risk_off_cash_park(df_results, target_weights, broad_risk_off, credit
         return target_weights
 
     parked = {t: 0.0 for t in target_weights}
-    active_cash = CASH_TICKERS - {"SGOV"} if credit_bullish else CASH_TICKERS
+    active_cash = CASH_TICKERS
 
     cash_elig = [
         r for _, r in df_results.iterrows()
         if r["Ticker"] in active_cash and "ROTATE OUT" not in str(r["Action"])
     ]
-    if not cash_elig and credit_bullish:
-        cash_elig = [
-            r for _, r in df_results.iterrows()
-            if r["Ticker"] == "SGOV" and "ROTATE OUT" not in str(r["Action"])
-        ]
 
     if cash_elig:
         raw_sum = sum(float(target_weights.get(r["Ticker"], 0.0) or 0.0) for r in cash_elig)
@@ -253,9 +245,26 @@ def main():
     ].rename(columns={"Rotate In When": "Rotate In", "Rotate Out / Gate When": "Rotate Out"})
 
     df_view = df_results.merge(df_matrix, on="Ticker", how="left")
-    df_view["Target (%)"] = df_view["Ticker"].map(
-        lambda t: f"{float(final_weights.get(t, 0.0) or 0.0) * 100:.0f}%"
+    df_view["_alloc_val"] = df_view["Ticker"].map(
+        lambda t: float(final_weights.get(t, 0.0) or 0.0)
     )
+    df_view["_allocated"] = (df_view["_alloc_val"] > 0).astype(int)
+
+    def _action_rank(val):
+        text = str(val)
+        if "ROTATE IN" in text:
+            return 0
+        if "ROTATE OUT" in text:
+            return 2
+        return 1
+
+    df_view["_action_rank"] = df_view["Action"].map(_action_rank)
+    df_view = df_view.sort_values(
+        by=["_allocated", "_alloc_val", "_action_rank", "Score", "Priority"],
+        ascending=[False, False, True, False, True],
+    ).reset_index(drop=True)
+    df_view["Rank"] = df_view.index + 1
+    df_view["Target (%)"] = df_view["_alloc_val"].map(lambda w: f"{w * 100:.0f}%")
 
     # 3. Unified Rotation Direction & 10-Tier Decision Table
     st.subheader("3. Rotation Direction & 10-Tier Decision Table")
@@ -264,10 +273,9 @@ def main():
     )
 
     if broad_risk_off:
-        sgov_note = " (SGOV set to 0% — credit bullish)" if credit_bullish else ""
         st.warning(
             f"**CASH PARK ACTIVE (Risk-Off):** {direction} — Broad markets are defensive "
-            f"({risk_off_count}/3 weekly gauges Risk-Off, VIX spot {vix_level:.2f} / 2D avg {vix_2d_avg:.2f}){sgov_note}. "
+            f"({risk_off_count}/3 weekly gauges Risk-Off, VIX spot {vix_level:.2f} / 2D avg {vix_2d_avg:.2f}). "
             "Hold **JAAA / JPST / SGOV / T-Bill** and keep non-cash Target (%) at **0%** until conditions clear for DCA."
         )
     else:
@@ -282,8 +290,9 @@ def main():
         )
 
     keep_cols = [
-        "Priority",
+        "Rank",
         "Ticker",
+        "Priority",
         "Asset Class",
         "30 Day Yield",
         "Est. Total Return",
@@ -292,7 +301,7 @@ def main():
         "Rotate In",
         "Rotate Out",
     ]
-    df_table = df_view[keep_cols]
+    df_table = df_view[keep_cols].sort_values("Rank", ascending=True).reset_index(drop=True)
 
     def style_action(val):
         text = str(val)
@@ -306,6 +315,7 @@ def main():
         df_table.style.map(style_action, subset=["Action"]),
         width="stretch",
         hide_index=True,
+        key=f"mp_table_{direction}_{int(broad_risk_off)}",
     )
 
 
