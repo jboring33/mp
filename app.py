@@ -40,6 +40,14 @@ def _apply_risk_off_cash_park(df_results, target_weights, broad_risk_off, credit
     from the active park pool (keeping SGOV only as a fallback if no other cash sleeve
     is eligible).
     """
+    if not isinstance(target_weights, dict) or not target_weights:
+        tickers = (
+            list(df_results["Ticker"])
+            if df_results is not None and not df_results.empty and "Ticker" in df_results.columns
+            else list(CASH_TICKERS)
+        )
+        target_weights = {t: 0.0 for t in tickers}
+
     if not broad_risk_off:
         return target_weights
 
@@ -57,11 +65,11 @@ def _apply_risk_off_cash_park(df_results, target_weights, broad_risk_off, credit
         ]
 
     if cash_elig:
-        raw_sum = sum(target_weights.get(r["Ticker"], 0.0) for r in cash_elig)
+        raw_sum = sum(float(target_weights.get(r["Ticker"], 0.0) or 0.0) for r in cash_elig)
         if raw_sum > 0:
             for r in cash_elig:
                 t = r["Ticker"]
-                parked[t] = target_weights.get(t, 0.0) / raw_sum
+                parked[t] = float(target_weights.get(t, 0.0) or 0.0) / raw_sum
         else:
             even = 1.0 / len(cash_elig)
             for r in cash_elig:
@@ -218,6 +226,9 @@ def main():
     raw_weights = eng.scores_to_target_weights(
         df_results, macro_statuses, vix_risk_off, rate_regime, ig_spread["signal"]
     )
+    if not isinstance(raw_weights, dict):
+        raw_weights = {t: 0.0 for t in df_results["Ticker"]}
+
     credit_bullish = (
         "BULLISH" in str(ig_spread.get("signal", ""))
         and "BULLISH" in str(hyg_tlt.get("signal", ""))
@@ -233,7 +244,7 @@ def main():
 
     df_view = df_results.merge(df_matrix, on="Ticker", how="left")
     df_view["Target (%)"] = df_view["Ticker"].map(
-        lambda t: f"{final_weights.get(t, 0.0) * 100:.0f}%"
+        lambda t: f"{float(final_weights.get(t, 0.0) or 0.0) * 100:.0f}%"
     )
 
     # 3. Unified Rotation Direction & 10-Tier Decision Table
@@ -278,7 +289,7 @@ def main():
 
     st.dataframe(
         df_table.style.map(style_action, subset=["Action"]),
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 
@@ -287,6 +298,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        st.set_page_config(page_title="Manage Portfolio (MP)", layout="wide")
         st.error("App encountered an error while rendering:")
         st.exception(exc)
