@@ -103,7 +103,7 @@ ROTATION_MATRIX_SPECS = {
 }
 
 DEFAULT_CONFIG = {
-    "whipsaw_params": {"vix_warning_level": 22.0, "momentum_lookback_days": 63},
+    "whipsaw_params": {"vix_warning_level": 25.0, "momentum_lookback_days": 63},
     "asset_profiles": {
         "Defensive": {"max_dist_50sma_pct": 5.0, "rvol_threshold": 0.9},
         "Core": {"max_dist_50sma_pct": 7.0, "rvol_threshold": 1.1},
@@ -251,11 +251,8 @@ def compute_est_total_return(p_series, yield_str, lookback_days=63, mode="annual
     start_p, end_p = float(p_series.iloc[-lookback_days - 1]), float(p_series.iloc[-1])
     if start_p <= 0:
         return "—", None
-    ann_yield = parse_yield_pct(yield_str)
-    if ticker in CASH_TICKERS:
-        est = ann_yield if mode == "annualized" else ann_yield * (lookback_days / 252.0)
-        return f"{est:+.2f}%", est
     price_ret = ((end_p - start_p) / start_p) * 100.0
+    ann_yield = parse_yield_pct(yield_str)
     if mode == "annualized":
         est = ann_yield + price_ret * (252.0 / lookback_days)
     else:
