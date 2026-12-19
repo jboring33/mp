@@ -462,4 +462,10 @@ def compute_regime_caps(macro_statuses, vix_risk_off, rate_regime, ig_spread_sig
     return eq_cap, lqd_cap
 
 
-def scores_to_target_weights(df_results, macro_statuses,
+def scores_to_target_weights(
+    df_results,
+    macro_statuses,
+    vix_risk_off,
+    rate_regime,
+    ig_spread_signal,
+):
