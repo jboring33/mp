@@ -245,14 +245,17 @@ def parse_yield_pct(yield_str):
         return 0.0
 
 
-def compute_est_total_return(p_series, yield_str, lookback_days=63, mode="annualized"):
+def compute_est_total_return(p_series, yield_str, lookback_days=63, mode="annualized", ticker=None):
     if p_series is None or len(p_series) <= lookback_days:
         return "—", None
     start_p, end_p = float(p_series.iloc[-lookback_days - 1]), float(p_series.iloc[-1])
     if start_p <= 0:
         return "—", None
-    price_ret = ((end_p - start_p) / start_p) * 100.0
     ann_yield = parse_yield_pct(yield_str)
+    if ticker in CASH_TICKERS:
+        est = ann_yield if mode == "annualized" else ann_yield * (lookback_days / 252.0)
+        return f"{est:+.2f}%", est
+    price_ret = ((end_p - start_p) / start_p) * 100.0
     if mode == "annualized":
         est = ann_yield + price_ret * (252.0 / lookback_days)
     else:
@@ -371,7 +374,9 @@ def evaluate_rotation_asset(
     p = daily_prices[ticker].dropna()
     curr_p = float(p.iloc[-1])
     ema20, sma50, sma200, c20_50, c50_200 = compute_mas_and_crossovers(p)
-    est_str, est_pct = compute_est_total_return(p, yield_str, lookback_days, return_mode)
+    est_str, est_pct = compute_est_total_return(
+        p, yield_str, lookback_days, return_mode, ticker=ticker
+    )
 
     rule = info.get("pa_rule", DEFAULT_PA_RULES.get(ticker, "SMA200_TREND"))
     gate = info.get("min_regime", "ANY")
