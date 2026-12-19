@@ -15,13 +15,15 @@ import mp_engine as eng
 
 PORTFOLIO_VALUE = 1_000_000.0
 CASH_TICKERS = {"SGOV", "JPST", "JAAA"}
+DEFAULT_VIX_RISK_OFF = 25.0
+VIX_CAUTION_LEVEL = 22.0
 
 
 def _persist_whipsaw_params(cfg, vix_thresh, lookback):
     """Updates whipsaw_params while preserving all other config.json keys."""
     prev = cfg.get("whipsaw_params", {})
     if (
-        float(prev.get("vix_warning_level", 22.0)) != float(vix_thresh)
+        float(prev.get("vix_warning_level", DEFAULT_VIX_RISK_OFF)) != float(vix_thresh)
         or int(prev.get("momentum_lookback_days", 63)) != int(lookback)
     ):
         cfg["whipsaw_params"] = {
@@ -108,11 +110,14 @@ def main():
     # Sidebar controls
     st.sidebar.header("Risk & Horizon Controls")
     vix_thresh = st.sidebar.slider(
-        "VIX Risk Threshold",
+        "VIX Risk Threshold (2-Day Avg)",
         15.0,
         40.0,
-        float(w_params.get("vix_warning_level", 22.0)),
+        float(w_params.get("vix_warning_level", DEFAULT_VIX_RISK_OFF)),
         1.0,
+    )
+    st.sidebar.caption(
+        f"Soft caution watch: {VIX_CAUTION_LEVEL:.0f}; hard risk-off requires 2-day avg >= {vix_thresh:.0f}."
     )
     lookback = st.sidebar.slider(
         "Return / Trend Lookback (Days)",
@@ -158,24 +163,29 @@ def main():
         else pd.Series(dtype=float)
     )
     vix_level = float(vix_series.iloc[-1]) if not vix_series.empty else 15.0
-    vix_risk_off = vix_level >= vix_thresh
+    vix_2d_avg = float(vix_series.tail(2).mean()) if len(vix_series) >= 2 else vix_level
+    vix_risk_off = vix_2d_avg >= vix_thresh
+    vix_caution = (not vix_risk_off) and (max(vix_level, vix_2d_avg) >= VIX_CAUTION_LEVEL)
 
     # 1. Macro Gauges
     st.subheader("1. U.S. Macro Market Gauges (Weekly 10-EMA)")
-    spy_s, spy_p, spy_e = eng.evaluate_macro_gauge_weekly(weekly_prices, "SPY", vix_level, vix_thresh)
-    qqq_s, qqq_p, qqq_e = eng.evaluate_macro_gauge_weekly(weekly_prices, "QQQ", vix_level, vix_thresh)
-    dia_s, dia_p, dia_e = eng.evaluate_macro_gauge_weekly(weekly_prices, "DIA", vix_level, vix_thresh)
+    spy_s, spy_p, spy_e = eng.evaluate_macro_gauge_weekly(weekly_prices, "SPY", vix_2d_avg, vix_thresh)
+    qqq_s, qqq_p, qqq_e = eng.evaluate_macro_gauge_weekly(weekly_prices, "QQQ", vix_2d_avg, vix_thresh)
+    dia_s, dia_p, dia_e = eng.evaluate_macro_gauge_weekly(weekly_prices, "DIA", vix_2d_avg, vix_thresh)
     macro_statuses = {"SPY": spy_s, "QQQ": qqq_s, "DIA": dia_s}
 
     risk_off_count = sum(1 for s in macro_statuses.values() if "RISK-OFF" in s)
     broad_risk_off = vix_risk_off or risk_off_count >= 2
 
+    vix_label = "RISK-OFF" if vix_risk_off else ("CAUTION" if vix_caution else "RISK-ON")
+    vix_color = "inverse" if vix_risk_off else "off"
+
     c1, c2, c3, c4 = st.columns(4)
     c1.metric(
         "^VIX",
         f"{vix_level:.2f}",
-        "RISK-OFF" if vix_risk_off else "RISK-ON",
-        delta_color="inverse" if vix_risk_off else "off",
+        f"2D Avg: {vix_2d_avg:.2f} | {vix_label}",
+        delta_color=vix_color,
     )
     c2.metric("SPY", f"${spy_p:.2f}", f"10W EMA: ${spy_e:.2f} | {spy_s}", delta_color=_macro_delta_color(spy_s))
     c3.metric("QQQ", f"${qqq_p:.2f}", f"10W EMA: ${qqq_e:.2f} | {qqq_s}", delta_color=_macro_delta_color(qqq_s))
@@ -257,13 +267,18 @@ def main():
         sgov_note = " (SGOV set to 0% — credit bullish)" if credit_bullish else ""
         st.warning(
             f"**CASH PARK ACTIVE (Risk-Off):** {direction} — Broad markets are defensive "
-            f"({risk_off_count}/3 weekly gauges Risk-Off, VIX {vix_level:.2f}){sgov_note}. "
+            f"({risk_off_count}/3 weekly gauges Risk-Off, VIX spot {vix_level:.2f} / 2D avg {vix_2d_avg:.2f}){sgov_note}. "
             "Hold **JAAA / JPST / SGOV / T-Bill** and keep non-cash Target (%) at **0%** until conditions clear for DCA."
         )
     else:
+        caution_note = (
+            f" (VIX elevated: spot {vix_level:.2f}, 2D avg {vix_2d_avg:.2f} — watching for 2-day confirmation.)"
+            if vix_caution
+            else ""
+        )
         st.success(
             f"**DCA ALLOWED:** {direction} — {rationale} "
-            "Broad market gates have cleared; scale gradually into Target (%) allocations."
+            f"Broad market gates have cleared; scale gradually into Target (%) allocations.{caution_note}"
         )
 
     keep_cols = [
