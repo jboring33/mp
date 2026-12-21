@@ -1,7 +1,17 @@
 {
     "whipsaw_params": {
-        "vix_warning_level": 22.0,
+        "vix_warning_level": 25.0,
         "momentum_lookback_days": 63
+    },
+    "trend_health": {
+        "stretch_atr_multiplier": 3.0,
+        "breadth_lookback_days": 20,
+        "stretch_atr_by_profile": {
+            "Defensive": 2.0,
+            "Core": 2.75,
+            "High-Beta": 3.25,
+            "Commodity": 3.0
+        }
     },
     "asset_profiles": {
         "Defensive": {
