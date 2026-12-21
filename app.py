@@ -1,22 +1,39 @@
 """
 app.py / MP.py — Streamlined Streamlit UI for Manage Portfolio (MP)
 --------------------------------------------------------------------
-Wired to mp_engine.py and the 10-ticker config.json (including JPST).
+Wired to mp_engine.py, trend_health.py, and the 10-ticker config.json
+(including JPST).
 Layout:
 1. U.S. Macro Market Gauges (Weekly 10-EMA)
 2. Credit Spreads & Fed Rate Monitor (^IRX, ^TNX)
 3. Unified 10-Tier Rotation Direction & Decision Table
+4. Trend Health & Breadth Scorecard (Diagnostic)
 """
 
 import os
 import pandas as pd
 import streamlit as st
 import mp_engine as eng
+import trend_health as th
 
 PORTFOLIO_VALUE = 1_000_000.0
 CASH_TICKERS = {"SGOV", "JPST", "JAAA"}
 DEFAULT_VIX_RISK_OFF = 25.0
 VIX_CAUTION_LEVEL = 22.0
+
+HEALTH_BADGE_COLOR = {
+    "HEALTHY": "🟢 HEALTHY",
+    "STRETCHED": "🟡 STRETCHED",
+    "BROKEN": "🔴 BROKEN",
+    "UNKNOWN": "⚪ UNKNOWN",
+}
+
+HEALTH_BADGE_MONO = {
+    "HEALTHY": "[OK] HEALTHY",
+    "STRETCHED": "[EXT] STRETCHED",
+    "BROKEN": "[BRK] BROKEN",
+    "UNKNOWN": "[N/A] UNKNOWN",
+}
 
 
 def _persist_whipsaw_params(cfg, vix_thresh, lookback):
@@ -83,6 +100,12 @@ def _macro_delta_color(status_str):
     return "normal"
 
 
+def _format_health_badge(state_str, mono_mode=False):
+    key = str(state_str or "UNKNOWN").upper()
+    palette = HEALTH_BADGE_MONO if mono_mode else HEALTH_BADGE_COLOR
+    return palette.get(key, f"[N/A] {key}" if mono_mode else f"⚪ {key}")
+
+
 def main():
     st.set_page_config(page_title="Manage Portfolio (MP)", layout="wide")
     st.title("Manage Portfolio (MP) — Long-Term Asset Revesting Dashboard")
@@ -93,6 +116,7 @@ def main():
 
     cfg = eng.load_config()
     w_params = cfg.get("whipsaw_params", {})
+    health_cfg = cfg.get("trend_health", {})
     universe = cfg.get("watchlist_universe", {})
 
     if not universe:
@@ -124,6 +148,7 @@ def main():
         index=0,
     )
     return_mode = "annualized" if "Annualized" in basis_choice else "period"
+    mono_badges = st.sidebar.checkbox("High-Contrast / Print Badges", value=False)
 
     if st.sidebar.button("Reset Cache & Refresh Data"):
         st.cache_data.clear()
@@ -239,6 +264,24 @@ def main():
         df_results, raw_weights, broad_risk_off, credit_bullish=credit_bullish
     )
 
+    # Trend Health & Breadth Scorecard (read-only diagnostic overlay)
+    df_health = th.build_trend_health_df(
+        universe=universe,
+        daily_close=daily_prices,
+        weekly_close=weekly_prices,
+        health_cfg=health_cfg,
+        rate_regime=rate_regime,
+        hyg_tlt_signal=hyg_tlt.get("signal", "BULLISH"),
+        ig_spread_signal=ig_spread.get("signal", "BULLISH"),
+        vix_risk_off=bool(vix_risk_off),
+    )
+    badge_lookup = {}
+    if df_health is not None and not df_health.empty:
+        df_health["Health Badge"] = df_health["Health State"].map(
+            lambda s: _format_health_badge(s, mono_mode=mono_badges)
+        )
+        badge_lookup = dict(zip(df_health["Ticker"], df_health["Health Badge"]))
+
     # Pull Rotate In / Rotate Out commentary from the engine's matrix builder
     df_matrix = eng.build_matrix_df(df_results)[
         ["Ticker", "Rotate In When", "Rotate Out / Gate When"]
@@ -265,6 +308,9 @@ def main():
     ).reset_index(drop=True)
     df_view["Rank"] = df_view.index + 1
     df_view["Target (%)"] = df_view["_alloc_val"].map(lambda w: f"{w * 100:.0f}%")
+    df_view["Health Badge"] = df_view["Ticker"].map(
+        lambda t: badge_lookup.get(str(t).upper(), "[N/A]" if mono_badges else "⚪ —")
+    )
 
     # 3. Unified Rotation Direction & 10-Tier Decision Table
     st.subheader("3. Rotation Direction & 10-Tier Decision Table")
@@ -294,6 +340,7 @@ def main():
         "Ticker",
         "Priority",
         "Asset Class",
+        "Health Badge",
         "30 Day Yield",
         "Est. Total Return",
         "Action",
@@ -315,8 +362,35 @@ def main():
         df_table.style.map(style_action, subset=["Action"]),
         width="stretch",
         hide_index=True,
-        key=f"mp_table_{direction}_{int(broad_risk_off)}",
+        key=f"mp_table_{direction}_{int(broad_risk_off)}_{int(mono_badges)}",
     )
+
+    st.markdown("---")
+
+    # 4. Trend Health & Breadth Scorecard (Diagnostic)
+    with st.expander("4. Trend Health & Breadth Scorecard (Diagnostic)", expanded=False):
+        if df_health is None or df_health.empty:
+            st.info("No trend health rows available.")
+        else:
+            health_cols = [
+                "Ticker",
+                "Health Badge",
+                "Health Score",
+                "50d Slope (%)",
+                "200d Slope (%)",
+                "10W EMA Slope (%)",
+                "Breadth",
+                "Credit/Rate",
+                "ATR Ext (50d)",
+                "Health Notes",
+            ]
+            ordered_cols = [c for c in health_cols if c in df_health.columns]
+            st.dataframe(
+                df_health[ordered_cols],
+                width="stretch",
+                hide_index=True,
+                key=f"mp_health_table_{int(mono_badges)}",
+            )
 
 
 if __name__ == "__main__":
