@@ -20,14 +20,14 @@ CASH_TICKERS = {"SGOV", "JPST", "JAAA"}
 DEFAULT_VIX_RISK_OFF = 25.0
 VIX_CAUTION_LEVEL = 22.0
 
-HEALTH_BADGE_COLOR = {
+HEALTH_TAG_COLOR = {
     "HEALTHY": "🟢 HEALTHY",
     "STRETCHED": "🟡 STRETCHED",
     "BROKEN": "🔴 BROKEN",
     "UNKNOWN": "⚪ UNKNOWN",
 }
 
-HEALTH_BADGE_MONO = {
+HEALTH_TAG_MONO = {
     "HEALTHY": "[OK] HEALTHY",
     "STRETCHED": "[EXT] STRETCHED",
     "BROKEN": "[BRK] BROKEN",
@@ -99,25 +99,27 @@ def _macro_delta_color(status_str):
     return "normal"
 
 
-def _format_health_badge(state_str, mono_mode=False):
+def _format_health_tag(state_str, mono_mode=False):
     key = str(state_str or "UNKNOWN").upper()
-    palette = HEALTH_BADGE_MONO if mono_mode else HEALTH_BADGE_COLOR
+    palette = HEALTH_TAG_MONO if mono_mode else HEALTH_TAG_COLOR
     return palette.get(key, f"[N/A] {key}" if mono_mode else f"⚪ {key}")
 
 
 def _build_guidance_and_commentary(
     action_str,
     health_state,
+    atr_ext_str,
     health_note,
     rotate_out_note,
     alloc_val,
     broad_risk_off,
     ticker,
     macro_statuses,
+    mono_mode=False,
 ):
     """
     Single source of truth for Guidance (BUY / SELL / HOLD) and its supporting
-    Commentary so the row never contradicts itself.
+    Commentary, including health tag and 50d ATR stretch so no separate columns are needed.
     """
     tkr = str(ticker).upper()
     act = str(action_str or "").upper()
@@ -127,46 +129,48 @@ def _build_guidance_and_commentary(
     qqq_risk_off = "RISK-OFF" in str(macro_statuses.get("QQQ", ""))
     spy_risk_off = "RISK-OFF" in str(macro_statuses.get("SPY", ""))
 
-    reasons = []
+    tag = _format_health_tag(hs, mono_mode=mono_mode)
+    atr_part = f"ATR {atr_ext_str}" if atr_ext_str and atr_ext_str != "—" else ""
+    prefix = f"{tag} ({atr_part})" if atr_part else tag
+
+    reasons = [prefix]
     if health_note:
         reasons.append(str(health_note).strip())
 
-    # 1. Explicit SELL conditions
     if "ROTATE OUT" in act:
         if rotate_out_note:
             reasons.append(f"Rule: {rotate_out_note}")
-        return "SELL", " | ".join(reasons) or "Engine flagged ROTATE OUT."
+        return "SELL", " | ".join(reasons)
 
     if broad_risk_off and not is_cash and alloc_val == 0.0:
-        return "SELL", "Broad market RISK-OFF cash park active; exit to JAAA/JPST/SGOV."
+        reasons.append("Broad RISK-OFF cash park active; exit to JAAA/JPST/SGOV")
+        return "SELL", " | ".join(reasons)
 
-    # Equity benchmark alignment (e.g., SCHD/VTV vs DIA/SPY, VUG vs QQQ)
     if tkr in {"SCHD", "VTV"} and (dia_risk_off or spy_risk_off) and hs == "BROKEN":
         proxy = "DIA" if dia_risk_off else "SPY"
-        reasons.insert(0, f"{proxy} RISK-OFF & trend BROKEN")
+        reasons.insert(1, f"{proxy} RISK-OFF & trend BROKEN")
         return "SELL", " | ".join(reasons)
 
     if tkr == "VUG" and qqq_risk_off and hs == "BROKEN":
-        reasons.insert(0, "QQQ RISK-OFF & trend BROKEN")
+        reasons.insert(1, "QQQ RISK-OFF & trend BROKEN")
         return "SELL", " | ".join(reasons)
 
-    # 2. BUY conditions (only when Trend Health does not contradict)
     if "ROTATE IN" in act:
         if hs == "BROKEN":
-            reasons.insert(0, "Health BROKEN blocks BUY")
+            reasons.insert(1, "Health BROKEN blocks BUY")
             return "HOLD (CAUTION)", " | ".join(reasons)
         if hs == "STRETCHED":
-            reasons.insert(0, "Stretched — pace entries in fib_app")
+            reasons.insert(1, "Stretched — pace entries in fib_app")
             return "BUY (PACE)", " | ".join(reasons)
-        return "BUY", " | ".join(reasons) or "Trend & macro gates aligned."
+        return "BUY", " | ".join(reasons)
 
-    # 3. Default HOLD
     if is_cash:
-        return "HOLD", " | ".join(reasons) or "Cash sleeve stable; carry/park role."
+        reasons.append("Cash sleeve stable; carry/park role")
+        return "HOLD", " | ".join(reasons)
     if hs == "BROKEN":
-        reasons.insert(0, "Trend BROKEN — wait for reclaim")
+        reasons.insert(1, "Trend BROKEN — wait for reclaim")
         return "HOLD (CAUTION)", " | ".join(reasons)
-    return "HOLD", " | ".join(reasons) or "No rotation trigger."
+    return "HOLD", " | ".join(reasons)
 
 
 def main():
@@ -213,11 +217,36 @@ def main():
     return_mode = "annualized" if "Annualized" in basis_choice else "period"
     mono_badges = st.sidebar.checkbox("High-Contrast / Print Badges", value=False)
 
+    with st.sidebar.expander("How to Read These Controls", expanded=False):
+        st.markdown(
+            "- **VIX Risk Threshold:** Sets the 2-day average VIX gate for broad cash parking. "
+            "Lower = quicker defense (more whipsaws); higher = rides spikes longer.\n"
+            "- **Return / Trend Lookback:** Window used by `mp_engine` for momentum and return math. "
+            "~63 days = quarterly trend; 126–252 days = slower institutional cadence.\n"
+            "- **Annualized Run-Rate:** Scales the lookback return to a 1-year pace—best for comparing "
+            "against 30-day yields, though short lookbacks can look extreme.\n"
+            "- **Period (Lookback):** Shows the raw cumulative return over the exact selected day count.\n"
+            "- **High-Contrast / Print Badges:** Replaces emoji health tags inside `Commentary` with "
+            "`[OK]` / `[EXT]` / `[BRK]` for black-and-white printing."
+        )
+
+    st.sidebar.markdown("---")
+    st.sidebar.subheader("Cache & Config Actions")
+
+    st.sidebar.caption(
+        "**Cache Reset:** Clears cached Yahoo Finance prices/yields in memory and re-fetches live data. "
+        "`config.json` and your saved thresholds are untouched."
+    )
     if st.sidebar.button("Reset Cache & Refresh Data"):
         st.cache_data.clear()
         st.rerun()
 
-    if st.sidebar.button("Delete config.json & Reset"):
+    st.sidebar.caption(
+        "**Config Delete (Destructive):** Permanently deletes `config.json` from disk, clears cache, "
+        "and forces `mp_engine` to recreate defaults on reload. Custom tickers/thresholds will be lost."
+    )
+    confirm_delete = st.sidebar.checkbox("I understand this deletes config.json", value=False)
+    if st.sidebar.button("Delete config.json & Reset", disabled=not confirm_delete):
         if os.path.exists(eng.CONFIG_FILE):
             try:
                 os.remove(eng.CONFIG_FILE)
@@ -327,7 +356,7 @@ def main():
         df_results, raw_weights, broad_risk_off, credit_bullish=credit_bullish
     )
 
-    # Trend Health & Breadth Scorecard (folded into the single ticker table)
+    # Trend Health & Breadth Scorecard (folded into Commentary)
     df_health = th.build_trend_health_df(
         universe=universe,
         daily_close=daily_prices,
@@ -346,7 +375,6 @@ def main():
         health_notes_map = dict(zip(df_health["Ticker"], df_health["Health Notes"]))
         health_atr_map = dict(zip(df_health["Ticker"], df_health["ATR Ext (50d)"]))
 
-    # Pull Rotate In / Rotate Out commentary from the engine's matrix builder
     df_matrix = eng.build_matrix_df(df_results)[
         ["Ticker", "Rotate In When", "Rotate Out / Gate When"]
     ].rename(columns={"Rotate In When": "Rotate In", "Rotate Out / Gate When": "Rotate Out"})
@@ -362,12 +390,20 @@ def main():
 
     guided = [
         _build_guidance_and_commentary(
-            act, hs, hnote, rnote, alloc, broad_risk_off, tkr, macro_statuses
+            act,
+            hs,
+            health_atr_map.get(str(tkr).upper(), "—"),
+            health_notes_map.get(str(tkr).upper(), ""),
+            rnote,
+            alloc,
+            broad_risk_off,
+            tkr,
+            macro_statuses,
+            mono_mode=mono_badges,
         )
-        for act, hs, hnote, rnote, alloc, tkr in zip(
+        for act, hs, rnote, alloc, tkr in zip(
             df_view["Action"],
             df_view["_health_state"],
-            df_view["Ticker"].map(lambda t: health_notes_map.get(str(t).upper(), "")),
             df_view["Rotate Out"].fillna(""),
             df_view["_alloc_val"],
             df_view["Ticker"],
@@ -393,12 +429,6 @@ def main():
     ).reset_index(drop=True)
     df_view["Rank"] = df_view.index + 1
     df_view["Target (%)"] = df_view["_alloc_val"].map(lambda w: f"{w * 100:.0f}%")
-    df_view["Health"] = df_view["_health_state"].map(
-        lambda s: _format_health_badge(s, mono_mode=mono_badges)
-    )
-    df_view["ATR Ext"] = df_view["Ticker"].map(
-        lambda t: health_atr_map.get(str(t).upper(), "—")
-    )
 
     # 3. Unified Rotation Direction & Single 10-Tier Decision Table
     st.subheader("3. Rotation Direction & 10-Tier Decision Table")
@@ -428,8 +458,6 @@ def main():
         "Ticker",
         "Asset Class",
         "Guidance",
-        "Health",
-        "ATR Ext",
         "30 Day Yield",
         "Est. Total Return",
         "Target (%)",
