@@ -2,31 +2,33 @@
 trend_health.py — ETF Trend Health & Breadth Scorecard
 ------------------------------------------------------
 Computes a reusable diagnostic for each ETF sleeve using existing yfinance
-price series (plus optional High/Low DataFrames for exact Wilder ATR):
-  1. Multi-timeframe MA slopes & alignment (weekly 10-EMA, daily 50/200-SMA)
-  2. Breadth confirmation (RSP/SPY 20-day ROC & EMA trend)
-  3. Credit / rate alignment (HYG/TLT, LQD/IEF, ^IRX/^TNX regime)
-  4. ATR extension (distance above 50-SMA in ATR multiples)
+price series (plus optional High/Low DataFrames for exact Wilder ATR) and
+config.json metadata (pa_rule, profile, benchmark, duration_yrs, trend_health).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 import numpy as np
 import pandas as pd
 
-CASH_TICKERS = {"SGOV", "JPST", "JAAA"}
-EQUITY_TICKERS = {"VUG", "VTV", "SCHD", "SPY", "QQQ", "DIA"}
-BOND_TICKERS = {"LQD", "IEI", "TIP"}
+DEFAULT_STRETCH_ATR_BY_PROFILE: Dict[str, float] = {
+    "Defensive": 2.0,
+    "Core": 2.75,
+    "High-Beta": 3.25,
+    "Commodity": 3.0,
+}
 
 
 @dataclass
 class TrendHealthReport:
     ticker: str
-    state: str          # "HEALTHY" | "STRETCHED" | "BROKEN" | "UNKNOWN"
-    score: float        # 0.0 to 100.0
+    state: str  # "HEALTHY" | "STRETCHED" | "BROKEN" | "UNKNOWN"
+    score: float  # 0.0 to 100.0
     sma50_slope_pct: Optional[float]
     sma200_slope_pct: Optional[float]
     ema10w_slope_pct: Optional[float]
@@ -48,6 +50,21 @@ class TrendHealthReport:
             "ATR Ext (50d)": "—" if self.atr_ext_50 is None else f"{self.atr_ext_50:+.2f}x",
             "Health Notes": self.notes,
         }
+
+
+def load_config(config_path: str = "config.json") -> Dict[str, Any]:
+    path = Path(config_path)
+    if not path.exists():
+        return {}
+    with path.open("r", encoding="utf-8") as f:
+        data = json.load(f)
+    return data if isinstance(data, dict) else {}
+
+
+def load_universe_from_config(config_path: str = "config.json") -> Dict[str, Dict[str, Any]]:
+    cfg = load_config(config_path)
+    universe = cfg.get("watchlist_universe", {})
+    return universe if isinstance(universe, dict) else {}
 
 
 def _slope_pct(series: pd.Series, lookback: int = 10) -> Optional[float]:
@@ -135,22 +152,55 @@ def evaluate_breadth_rsp_spy(daily_close: pd.DataFrame, lookback: int = 20) -> D
     above_ema = curr >= float(ema20.iloc[-1])
 
     if above_ema and roc >= 0:
-        return {"signal": "BROAD 🟢", "roc_pct": round(roc, 2), "healthy": True}
+        return {"signal": "BROAD", "roc_pct": round(roc, 2), "healthy": True}
     if roc < -1.5 and not above_ema:
-        return {"signal": "NARROW 🔴", "roc_pct": round(roc, 2), "healthy": False}
-    return {"signal": "MIXED 🟡", "roc_pct": round(roc, 2), "healthy": True}
+        return {"signal": "NARROW", "roc_pct": round(roc, 2), "healthy": False}
+    return {"signal": "MIXED", "roc_pct": round(roc, 2), "healthy": True}
+
+
+def _classify_sleeve(meta: Dict[str, Any]) -> str:
+    pa_rule = str(meta.get("pa_rule", "")).upper()
+    profile = str(meta.get("profile", "")).lower()
+    benchmark = str(meta.get("benchmark", "")).upper()
+    duration = float(meta.get("duration_yrs", 0.0) or 0.0)
+
+    if pa_rule == "CASH_STABLE":
+        return "cash"
+    if profile == "commodity":
+        return "commodity"
+    if benchmark in {"SPY", "QQQ"}:
+        return "equity"
+    if duration > 1.0 or "CREDIT" in str(meta.get("asset_class", "")).upper():
+        return "bond"
+    return "other"
+
+
+def _resolve_stretch_threshold(
+    meta: Dict[str, Any],
+    health_cfg: Dict[str, Any],
+    fallback_threshold: float,
+) -> float:
+    profile = str(meta.get("profile", ""))
+    by_profile = health_cfg.get("stretch_atr_by_profile", {})
+    if isinstance(by_profile, dict) and profile in by_profile:
+        return float(by_profile[profile])
+    if profile in DEFAULT_STRETCH_ATR_BY_PROFILE:
+        return DEFAULT_STRETCH_ATR_BY_PROFILE[profile]
+    if "stretch_atr_multiplier" in health_cfg:
+        return float(health_cfg["stretch_atr_multiplier"])
+    return float(fallback_threshold)
 
 
 def _alignment_check(
     ticker: str,
-    asset_class: str,
+    sleeve_type: str,
+    duration_yrs: float,
     rate_regime: str,
     hyg_tlt_signal: str,
     ig_spread_signal: str,
     vix_risk_off: bool,
 ) -> tuple[str, float, list[str]]:
     t = ticker.upper()
-    ac = (asset_class or "").upper()
     notes: list[str] = []
     adj = 0.0
 
@@ -158,13 +208,13 @@ def _alignment_check(
     hiking = "HIKING" in str(rate_regime)
     falling = "FALLING" in str(rate_regime)
 
-    if t in CASH_TICKERS or "CASH" in ac:
+    if sleeve_type == "cash":
         if hiking:
             adj += 5.0
-            notes.append("rates hiking supports carry")
-        return ("CARRY OK 🟢", adj, notes)
+            notes.append("hiking rates support carry")
+        return ("CARRY OK", adj, notes)
 
-    if t in BOND_TICKERS or "BOND" in ac or "CREDIT" in ac or "RATES" in ac:
+    if sleeve_type == "bond":
         if credit_ok:
             adj += 5.0
             notes.append("credit spreads confirming")
@@ -174,13 +224,12 @@ def _alignment_check(
         if t == "LQD" and hiking:
             adj -= 10.0
             notes.append("rate hiking headwind")
-        elif t in {"IEI", "TIP"} and falling:
+        elif duration_yrs >= 3.0 and falling:
             adj += 5.0
             notes.append("falling rates tailwind")
-        sig = "ALIGNED 🟢" if adj >= 0 else "HEADWIND 🔴"
+        sig = "ALIGNED" if adj >= 0 else "HEADWIND"
         return (sig, adj, notes)
 
-    # Equities & commodities
     if vix_risk_off:
         adj -= 15.0
         notes.append("VIX risk-off active")
@@ -189,11 +238,11 @@ def _alignment_check(
         notes.append("credit not confirming")
     else:
         adj += 5.0
-    if hiking and t in EQUITY_TICKERS:
+    if sleeve_type == "equity" and hiking:
         adj -= 5.0
         notes.append("hiking rate pressure")
 
-    sig = "ALIGNED 🟢" if adj >= 0 else "DIVERGENT 🔴"
+    sig = "ALIGNED" if adj >= 0 else "DIVERGENT"
     return (sig, adj, notes)
 
 
@@ -202,7 +251,8 @@ def evaluate_trend_health(
     daily_close: pd.DataFrame,
     weekly_close: Optional[pd.DataFrame] = None,
     *,
-    asset_class: str = "",
+    meta: Optional[Dict[str, Any]] = None,
+    health_cfg: Optional[Dict[str, Any]] = None,
     rate_regime: str = "NEUTRAL",
     hyg_tlt_signal: str = "BULLISH",
     ig_spread_signal: str = "BULLISH",
@@ -211,8 +261,11 @@ def evaluate_trend_health(
     daily_low: Optional[pd.DataFrame] = None,
     stretch_atr_threshold: float = 3.0,
 ) -> TrendHealthReport:
-    """Evaluates a single ETF's trend health, breadth, credit/rate alignment, and ATR stretch."""
+    """Evaluates a single ETF using config.json metadata and market internals."""
     t = str(ticker).upper()
+    meta = meta or {}
+    health_cfg = health_cfg or {}
+
     if daily_close is None or daily_close.empty or t not in daily_close.columns:
         return TrendHealthReport(
             ticker=t,
@@ -243,6 +296,10 @@ def evaluate_trend_health(
         )
 
     curr_p = float(close.iloc[-1])
+    sleeve_type = _classify_sleeve(meta)
+    duration_yrs = float(meta.get("duration_yrs", 0.0) or 0.0)
+    stretch_thresh = _resolve_stretch_threshold(meta, health_cfg, stretch_atr_threshold)
+    breadth_lookback = int(health_cfg.get("breadth_lookback_days", 20) or 20)
 
     sma50_s = close.rolling(50).mean()
     sma200_s = close.rolling(200).mean()
@@ -265,26 +322,30 @@ def evaluate_trend_health(
         if not np.isnan(sma50_val):
             atr_ext_50 = (curr_p - sma50_val) / atr
 
-    breadth = evaluate_breadth_rsp_spy(daily_close)
+    breadth = evaluate_breadth_rsp_spy(daily_close, lookback=breadth_lookback)
     align_sig, align_adj, notes = _alignment_check(
-        t, asset_class, rate_regime, hyg_tlt_signal, ig_spread_signal, vix_risk_off
+        t,
+        sleeve_type,
+        duration_yrs,
+        rate_regime,
+        hyg_tlt_signal,
+        ig_spread_signal,
+        vix_risk_off,
     )
 
-    # Base score (0-100)
-    score = 50.0
-    if t in CASH_TICKERS or "CASH" in (asset_class or "").upper():
+    if sleeve_type == "cash":
         nav_63_ok = True
         if len(close) >= 63:
             p63 = float(close.iloc[-63])
             nav_63_ok = p63 <= 0 or ((curr_p - p63) / p63) * 100.0 >= -1.0
-        score = (80.0 if nav_63_ok else 35.0) + align_adj
+        score = float(np.clip((80.0 if nav_63_ok else 35.0) + align_adj, 0.0, 100.0))
         state = "HEALTHY" if nav_63_ok else "BROKEN"
         if not nav_63_ok:
             notes.append("3M NAV drawdown > 1%")
         return TrendHealthReport(
             ticker=t,
             state=state,
-            score=float(np.clip(score, 0.0, 100.0)),
+            score=score,
             sma50_slope_pct=sma50_slope,
             sma200_slope_pct=sma200_slope,
             ema10w_slope_pct=ema10w_slope,
@@ -294,7 +355,7 @@ def evaluate_trend_health(
             notes="; ".join(notes) if notes else "NAV stable",
         )
 
-    # Trend & slope points
+    score = 50.0
     if len(close) >= 50 and curr_p >= float(sma50_s.iloc[-1]):
         score += 10.0
     else:
@@ -318,18 +379,16 @@ def evaluate_trend_health(
     if ema10w_slope is not None:
         score += 5.0 if (weekly_ok and ema10w_slope > 0) else -5.0
 
-    # Breadth adjustment for equities
-    is_equity = t in EQUITY_TICKERS or "EQUITY" in (asset_class or "").upper()
+    is_equity = sleeve_type == "equity"
     if is_equity:
         if breadth["healthy"]:
-            score += 5.0 if breadth["signal"].startswith("BROAD") else 0.0
+            score += 5.0 if breadth["signal"] == "BROAD" else 0.0
         else:
             score -= 10.0
             notes.append(f"RSP/SPY {breadth['roc_pct']:+.2f}%")
 
     score = float(np.clip(score + align_adj, 0.0, 100.0))
 
-    # Classify state
     broken = (
         (len(close) >= 200 and curr_p < float(sma200_s.iloc[-1]) and (sma200_slope or 0) < 0)
         or (not weekly_ok and (len(close) >= 50 and curr_p < float(sma50_s.iloc[-1])))
@@ -338,7 +397,7 @@ def evaluate_trend_health(
     stretched = (
         not broken
         and (
-            (atr_ext_50 is not None and atr_ext_50 >= stretch_atr_threshold)
+            (atr_ext_50 is not None and atr_ext_50 >= stretch_thresh)
             or (is_equity and not breadth["healthy"] and score >= 55.0)
         )
     )
@@ -347,8 +406,8 @@ def evaluate_trend_health(
         state = "BROKEN"
     elif stretched:
         state = "STRETCHED"
-        if atr_ext_50 is not None and atr_ext_50 >= stretch_atr_threshold:
-            notes.append(f"extended {atr_ext_50:.1f}x ATR above 50-SMA")
+        if atr_ext_50 is not None and atr_ext_50 >= stretch_thresh:
+            notes.append(f"extended {atr_ext_50:.1f}x ATR (>= {stretch_thresh:.2f}x)")
     else:
         state = "HEALTHY"
 
@@ -371,6 +430,7 @@ def build_trend_health_df(
     daily_close: pd.DataFrame,
     weekly_close: Optional[pd.DataFrame] = None,
     *,
+    health_cfg: Optional[Dict[str, Any]] = None,
     rate_regime: str = "NEUTRAL",
     hyg_tlt_signal: str = "BULLISH",
     ig_spread_signal: str = "BULLISH",
@@ -385,7 +445,8 @@ def build_trend_health_df(
             ticker=ticker,
             daily_close=daily_close,
             weekly_close=weekly_close,
-            asset_class=str(meta.get("asset_class", "")),
+            meta=meta if isinstance(meta, dict) else {},
+            health_cfg=health_cfg,
             rate_regime=rate_regime,
             hyg_tlt_signal=hyg_tlt_signal,
             ig_spread_signal=ig_spread_signal,
