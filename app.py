@@ -6,8 +6,7 @@ Wired to mp_engine.py, trend_health.py, and the 10-ticker config.json
 Layout:
 1. U.S. Macro Market Gauges (Weekly 10-EMA)
 2. Credit Spreads & Fed Rate Monitor (^IRX, ^TNX)
-3. Unified 10-Tier Rotation Direction & Decision Table
-4. Trend Health & Breadth Scorecard (Diagnostic)
+3. Unified 10-Tier Rotation Direction & Decision Table (single ticker table)
 """
 
 import os
@@ -104,6 +103,28 @@ def _format_health_badge(state_str, mono_mode=False):
     key = str(state_str or "UNKNOWN").upper()
     palette = HEALTH_BADGE_MONO if mono_mode else HEALTH_BADGE_COLOR
     return palette.get(key, f"[N/A] {key}" if mono_mode else f"⚪ {key}")
+
+
+def _derive_guidance(action_str, health_state, alloc_val, broad_risk_off, ticker):
+    """
+    Combines MP Action + Trend Health state so a BROKEN health badge
+    never renders as a green BUY / ROTATE IN.
+    """
+    act = str(action_str or "").upper()
+    hs = str(health_state or "UNKNOWN").upper()
+    is_cash = str(ticker).upper() in CASH_TICKERS
+
+    if "ROTATE OUT" in act or (broad_risk_off and not is_cash and alloc_val == 0.0):
+        return "SELL"
+    if "ROTATE IN" in act:
+        if hs == "BROKEN":
+            return "HOLD (HEALTH BRK)"
+        if hs == "STRETCHED":
+            return "BUY (PACE)"
+        return "BUY"
+    if hs == "BROKEN" and not is_cash:
+        return "HOLD (CAUTION)"
+    return "HOLD"
 
 
 def main():
@@ -264,7 +285,7 @@ def main():
         df_results, raw_weights, broad_risk_off, credit_bullish=credit_bullish
     )
 
-    # Trend Health & Breadth Scorecard (read-only diagnostic overlay)
+    # Trend Health & Breadth Scorecard (folded into the single ticker table)
     df_health = th.build_trend_health_df(
         universe=universe,
         daily_close=daily_prices,
@@ -275,12 +296,13 @@ def main():
         ig_spread_signal=ig_spread.get("signal", "BULLISH"),
         vix_risk_off=bool(vix_risk_off),
     )
-    badge_lookup = {}
+    health_state_map = {}
+    health_notes_map = {}
+    health_atr_map = {}
     if df_health is not None and not df_health.empty:
-        df_health["Health Badge"] = df_health["Health State"].map(
-            lambda s: _format_health_badge(s, mono_mode=mono_badges)
-        )
-        badge_lookup = dict(zip(df_health["Ticker"], df_health["Health Badge"]))
+        health_state_map = dict(zip(df_health["Ticker"], df_health["Health State"]))
+        health_notes_map = dict(zip(df_health["Ticker"], df_health["Health Notes"]))
+        health_atr_map = dict(zip(df_health["Ticker"], df_health["ATR Ext (50d)"]))
 
     # Pull Rotate In / Rotate Out commentary from the engine's matrix builder
     df_matrix = eng.build_matrix_df(df_results)[
@@ -292,27 +314,47 @@ def main():
         lambda t: float(final_weights.get(t, 0.0) or 0.0)
     )
     df_view["_allocated"] = (df_view["_alloc_val"] > 0).astype(int)
+    df_view["_health_state"] = df_view["Ticker"].map(
+        lambda t: str(health_state_map.get(str(t).upper(), "UNKNOWN")).upper()
+    )
+    df_view["Guidance"] = [
+        _derive_guidance(act, hs, alloc, broad_risk_off, tkr)
+        for act, hs, alloc, tkr in zip(
+            df_view["Action"],
+            df_view["_health_state"],
+            df_view["_alloc_val"],
+            df_view["Ticker"],
+        )
+    ]
 
-    def _action_rank(val):
+    def _guidance_rank(val):
         text = str(val)
-        if "ROTATE IN" in text:
+        if text == "BUY":
             return 0
-        if "ROTATE OUT" in text:
-            return 2
-        return 1
+        if "PACE" in text:
+            return 1
+        if text == "SELL":
+            return 3
+        return 2
 
-    df_view["_action_rank"] = df_view["Action"].map(_action_rank)
+    df_view["_guidance_rank"] = df_view["Guidance"].map(_guidance_rank)
     df_view = df_view.sort_values(
-        by=["_allocated", "_alloc_val", "_action_rank", "Score", "Priority"],
+        by=["_allocated", "_alloc_val", "_guidance_rank", "Score", "Priority"],
         ascending=[False, False, True, False, True],
     ).reset_index(drop=True)
     df_view["Rank"] = df_view.index + 1
     df_view["Target (%)"] = df_view["_alloc_val"].map(lambda w: f"{w * 100:.0f}%")
-    df_view["Health Badge"] = df_view["Ticker"].map(
-        lambda t: badge_lookup.get(str(t).upper(), "[N/A]" if mono_badges else "⚪ —")
+    df_view["Health"] = df_view["_health_state"].map(
+        lambda s: _format_health_badge(s, mono_mode=mono_badges)
+    )
+    df_view["ATR Ext"] = df_view["Ticker"].map(
+        lambda t: health_atr_map.get(str(t).upper(), "—")
+    )
+    df_view["Health Note"] = df_view["Ticker"].map(
+        lambda t: health_notes_map.get(str(t).upper(), "")
     )
 
-    # 3. Unified Rotation Direction & 10-Tier Decision Table
+    # 3. Unified Rotation Direction & Single 10-Tier Decision Table
     st.subheader("3. Rotation Direction & 10-Tier Decision Table")
     direction, rationale = eng.compute_rotation_direction(
         df_results, macro_statuses, vix_risk_off, rate_regime, ig_spread["signal"]
@@ -338,59 +380,34 @@ def main():
     keep_cols = [
         "Rank",
         "Ticker",
-        "Priority",
         "Asset Class",
-        "Health Badge",
+        "Guidance",
+        "Health",
+        "ATR Ext",
         "30 Day Yield",
         "Est. Total Return",
-        "Action",
         "Target (%)",
-        "Rotate In",
+        "Health Note",
         "Rotate Out",
     ]
     df_table = df_view[keep_cols].sort_values("Rank", ascending=True).reset_index(drop=True)
 
-    def style_action(val):
+    def style_guidance(val):
         text = str(val)
-        if "ROTATE IN" in text:
+        if text == "BUY":
             return "background-color: #d4edda; color: #155724; font-weight: bold;"
-        if "ROTATE OUT" in text:
+        if "PACE" in text:
+            return "background-color: #fff3cd; color: #856404; font-weight: bold;"
+        if text == "SELL":
             return "background-color: #f8d7da; color: #721c24; font-weight: bold;"
-        return "background-color: #fff3cd; color: #856404; font-weight: bold;"
+        return "background-color: #e2e3e5; color: #383d41; font-weight: bold;"
 
     st.dataframe(
-        df_table.style.map(style_action, subset=["Action"]),
+        df_table.style.map(style_guidance, subset=["Guidance"]),
         width="stretch",
         hide_index=True,
         key=f"mp_table_{direction}_{int(broad_risk_off)}_{int(mono_badges)}",
     )
-
-    st.markdown("---")
-
-    # 4. Trend Health & Breadth Scorecard (Diagnostic)
-    with st.expander("4. Trend Health & Breadth Scorecard (Diagnostic)", expanded=False):
-        if df_health is None or df_health.empty:
-            st.info("No trend health rows available.")
-        else:
-            health_cols = [
-                "Ticker",
-                "Health Badge",
-                "Health Score",
-                "50d Slope (%)",
-                "200d Slope (%)",
-                "10W EMA Slope (%)",
-                "Breadth",
-                "Credit/Rate",
-                "ATR Ext (50d)",
-                "Health Notes",
-            ]
-            ordered_cols = [c for c in health_cols if c in df_health.columns]
-            st.dataframe(
-                df_health[ordered_cols],
-                width="stretch",
-                hide_index=True,
-                key=f"mp_health_table_{int(mono_badges)}",
-            )
 
 
 if __name__ == "__main__":
