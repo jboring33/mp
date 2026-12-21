@@ -34,6 +34,24 @@ HEALTH_TAG_MONO = {
     "UNKNOWN": "[N/A] UNKNOWN",
 }
 
+RANK_HELP = (
+    "How Rank is ordered (top to bottom): "
+    "1) Allocated sleeves (Target % > 0) before 0% sleeves; "
+    "2) Higher Target %; "
+    "3) Guidance tier (BUY -> BUY (PACE) -> HOLD -> SELL); "
+    "4) Higher engine Score; "
+    "5) Lower config Priority number."
+)
+
+TARGET_HELP = (
+    "How Target (%) is set: "
+    "In DCA-allowed regimes, mp_engine.scores_to_target_weights() converts "
+    "asset scores, macro gates, rate regime, and IG credit spreads into weights. "
+    "When broad markets are RISK-OFF (VIX 2-day avg >= threshold or 2+ weekly "
+    "gauges Risk-Off), 100% is parked in eligible cash sleeves (SGOV / JPST / JAAA) "
+    "and non-cash sleeves are set to 0%."
+)
+
 
 def _persist_whipsaw_params(cfg, vix_thresh, lookback):
     """Updates whipsaw_params while preserving all other config.json keys."""
@@ -479,8 +497,24 @@ def main():
         df_table.style.map(style_guidance, subset=["Guidance"]),
         width="stretch",
         hide_index=True,
+        column_config={
+            "Rank": st.column_config.NumberColumn("Rank", help=RANK_HELP, width="small"),
+            "Target (%)": st.column_config.TextColumn("Target (%)", help=TARGET_HELP, width="small"),
+            "Commentary": st.column_config.TextColumn(
+                "Commentary",
+                help="Hover a cell or expand below to read the full note without truncation.",
+                width="large",
+            ),
+        },
         key=f"mp_table_{direction}_{int(broad_risk_off)}_{int(mono_badges)}",
     )
+
+    with st.expander("View Full Un-Truncated Commentary by Ticker", expanded=False):
+        for _, row in df_table.iterrows():
+            st.markdown(
+                f"**{row['Rank']}. {row['Ticker']}** (`{row['Guidance']}`, Target {row['Target (%)']}): "
+                f"{row['Commentary']}"
+            )
 
 
 if __name__ == "__main__":
