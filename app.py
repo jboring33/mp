@@ -35,21 +35,13 @@ HEALTH_TAG_MONO = {
 }
 
 RANK_HELP = (
-    "How Rank is ordered (top to bottom): "
-    "1) Allocated sleeves (Target % > 0) before 0% sleeves; "
-    "2) Higher Target %; "
-    "3) Guidance tier (BUY -> BUY (PACE) -> HOLD -> SELL); "
-    "4) Higher engine Score; "
-    "5) Lower config Priority number."
+    "By Target % (highest first); ties break by Guidance, Score, then Priority."
 )
 
 TARGET_HELP = (
-    "How Target (%) is set: "
-    "In DCA-allowed regimes, mp_engine.scores_to_target_weights() converts "
-    "asset scores, macro gates, rate regime, and IG credit spreads into weights. "
-    "When broad markets are RISK-OFF (VIX 2-day avg >= threshold or 2+ weekly "
-    "gauges Risk-Off), 100% is parked in eligible cash sleeves (SGOV / JPST / JAAA) "
-    "and non-cash sleeves are set to 0%."
+    "Normalized share of the 100% bucket from engine score weights; "
+    "in RISK-OFF, 100% is split across eligible cash (SGOV/JPST/JAAA) and "
+    "non-eligible/overflow sleeves (like past the first 6) get 0%."
 )
 
 
@@ -473,12 +465,12 @@ def main():
 
     keep_cols = [
         "Rank",
+        "Target (%)",
         "Ticker",
         "Asset Class",
         "Guidance",
         "30 Day Yield",
         "Est. Total Return",
-        "Target (%)",
         "Commentary",
     ]
     df_table = df_view[keep_cols].sort_values("Rank", ascending=True).reset_index(drop=True)
@@ -502,7 +494,7 @@ def main():
             "Target (%)": st.column_config.TextColumn("Target (%)", help=TARGET_HELP, width="small"),
             "Commentary": st.column_config.TextColumn(
                 "Commentary",
-                help="Hover a cell or expand below to read the full note without truncation.",
+                help="Full note is in the expander below.",
                 width="large",
             ),
         },
