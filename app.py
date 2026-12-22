@@ -1,5 +1,5 @@
 """
-app.py / MP.py — Streamlined Streamlit UI for Manage Portfolio (MP)
+app.py — Streamlined Streamlit UI for Manage Portfolio (MP)
 --------------------------------------------------------------------
 Wired to mp_engine.py, trend_health.py, and the 10-ticker config.json
 (including JPST).
