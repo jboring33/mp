@@ -301,7 +301,7 @@ def main() -> None:
     st.caption(
         f"Baseline ${PORTFOLIO_VALUE:,.0f} | "
         f"ETF Sleeve: {ETF_SLEEVE_PCT*100:.0f}% | Swing Sleeve: {SWING_SLEEVE_PCT*100:.0f}% | "
-        "Standalone app (run alongside MP.py; does not overwrite MP weights)"
+        "Standalone app (run alongside app.py; does not overwrite MP weights)"
     )
 
     cfg = th.load_config("config.json")
