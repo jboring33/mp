@@ -19,7 +19,7 @@ import pandas as pd
 import streamlit as st
 
 import mp_engine as eng
-import trend as th
+import trend_health as th
 
 PORTFOLIO_VALUE = 1_000_000.0
 CASH_TICKERS = {"SGOV", "JPST", "JAAA"}
