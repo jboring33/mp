@@ -1,8 +1,8 @@
 """
 app.py — Streamlined Streamlit UI for Manage Portfolio (MP)
 ------------------------------------------------------------
-Wired to mp_engine.py, trend.py, and the 10-ticker config.json
-(including JPST), with a launcher for standalone fib.py.
+Wired to mp_engine.py, trend_health.py, and the 10-ticker config.json
+(including JPST).
 Layout:
 1. U.S. Macro Market Gauges (Weekly 10-EMA)
 2. Credit Spreads & Fed Rate Monitor (^IRX, ^TNX)
@@ -10,24 +10,21 @@ Layout:
 """
 
 import os
-import socket
-import subprocess
-import sys
-import time
 
 import pandas as pd
 import streamlit as st
 
 import mp_engine as eng
-import trend_health as th
+
+try:
+    import trend_health as th
+except ModuleNotFoundError:
+    import trend as th
 
 PORTFOLIO_VALUE = 1_000_000.0
 CASH_TICKERS = {"SGOV", "JPST", "JAAA"}
 DEFAULT_VIX_RISK_OFF = 25.0
 VIX_CAUTION_LEVEL = 22.0
-
-FIB_PORT = 8502
-FIB_URL = f"http://localhost:{FIB_PORT}"
 
 HEALTH_TAG_COLOR = {
     "HEALTHY": "🟢 HEALTHY",
@@ -58,63 +55,15 @@ WORKFLOW_GUIDE_MD = """
 | :--- | :--- | :--- | :--- |
 | **1. Macro & Regime Check** | `app.py` + `mp_engine.py` | Evaluates weekly 10-EMA gauges (`SPY`, `QQQ`, `DIA`), 2-day `^VIX` threshold, credit spreads, and Fed rate regime. | Confirms **DCA Allowed** or **RISK-OFF** cash-park gate. |
 | **2. Allocation & Ranking** | `app.py` + `mp_engine.py` | Converts engine scores into `Target (%)` weights (or 100% cash park in `SGOV` / `JPST` / `JAAA` during Risk-Off), ranks sleeves, and builds the single decision table. | `Rank`, `Target (%)`, `Guidance`, and full `Commentary`. |
-| **3. Trend Diagnostics (Program 2)** | `trend.py` | Computes trend health states (`HEALTHY`, `STRETCHED`, `BROKEN`) and ATR stretch diagnostics folded into `app.py` commentary. | Blocks buys on `BROKEN`; flags pacing on `STRETCHED`. |
-| **4. Tactical Pacing & Exits (Program 3)** | `fib.py` *(evoked via button in `app.py`)* | Opens on its own local port when you click **Start & Open fib.py** / **Open fib.py Tab** in the sidebar. Runs A-B-C pivots, pullback entries, 3-tier trims (`0.618`, `1.000`, `1.618` ext), and sell-side invalidation (`0.786` / C-pivot). | Staged entry pacing, trim tiers, closeout, or exit-rally calls. |
+| **3. Trend Diagnostics (Program 2)** | `trend_health.py` (`trend.py`) | Computes trend health states (`HEALTHY`, `STRETCHED`, `BROKEN`) and ATR stretch diagnostics folded into `app.py` commentary. | Blocks buys on `BROKEN`; flags pacing on `STRETCHED`. |
+| **4. Tactical Pacing & Exits (Program 3)** | Standalone `fib.py` app | Run `fib.py` independently (local port or separate deployment) for A-B-C pivots, pullback entries, 3-tier trims (`0.618`, `1.000`, `1.618` ext), and sell-side invalidation (`0.786` / C-pivot). | Staged entry pacing, trim tiers, closeout, or exit-rally calls. |
 
 - **Single Source of Truth:** `app.py` owns regime gates, `Target (%)` weights, and unified `Commentary`.
-- **Program 2 (`trend.py`):** Qualifies or overrides `app.py` guidance without adding a second ticker table.
-- **Program 3 (`fib.py`):** Triggered from `app.py` for chart-level pacing and exits; never overwrites `app.py` weights.
+- **Program 2 (`trend_health.py`):** Qualifies or overrides `app.py` guidance without adding a second ticker table.
+- **Program 3 (Standalone `fib.py`):** Kept decoupled from `app.py` so hosted deployments never attempt local subprocess spawns; never overwrites `app.py` weights.
 - **Risk-Off Override:** Broad `RISK-OFF` parks deployable allocation in `SGOV` / `JPST` / `JAAA` and sets non-cash targets to **0%**.
 - **Exit Discipline:** Honor `0.786` invalidation, C-pivot breaks, and `BROKEN` + proxy `RISK-OFF` exits ahead of targets.
 """
-
-
-def _is_port_open(port: int, host: str = "127.0.0.1") -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.settimeout(0.25)
-        return sock.connect_ex((host, port)) == 0
-
-
-def _launch_fib_if_needed() -> tuple[bool, str]:
-    """Starts fib.py on FIB_PORT if not already listening."""
-    if _is_port_open(FIB_PORT):
-        return True, f"fib.py is already running at {FIB_URL}"
-
-    fib_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fib.py")
-    if not os.path.exists(fib_path):
-        return False, f"Could not find {fib_path}"
-
-    cmd = [
-        sys.executable,
-        "-m",
-        "streamlit",
-        "run",
-        fib_path,
-        "--server.port",
-        str(FIB_PORT),
-        "--server.headless",
-        "true",
-    ]
-    creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
-    kwargs = {"creationflags": creationflags} if os.name == "nt" else {"start_new_session": True}
-
-    try:
-        subprocess.Popen(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            **kwargs,
-        )
-    except Exception as exc:
-        return False, f"Failed to start fib.py: {exc}"
-
-    deadline = time.time() + 8.0
-    while time.time() < deadline:
-        if _is_port_open(FIB_PORT):
-            return True, f"Started fib.py on {FIB_URL}"
-        time.sleep(0.25)
-
-    return False, "fib.py is still starting up - wait a few seconds and click Open."
 
 
 def _persist_whipsaw_params(cfg, vix_thresh, lookback):
@@ -242,7 +191,7 @@ def _build_guidance_and_commentary(
             reasons.insert(1, "Health BROKEN blocks BUY")
             return "HOLD (CAUTION)", " | ".join(reasons)
         if hs == "STRETCHED":
-            reasons.insert(1, "Stretched - pace entries in fib.py")
+            reasons.insert(1, "Stretched - pace entries with standalone tactical chart")
             return "BUY (PACE)", " | ".join(reasons)
         return "BUY", " | ".join(reasons)
 
@@ -311,18 +260,6 @@ def main():
             "- **High-Contrast / Print Badges:** Replaces emoji health tags inside `Commentary` with "
             "`[OK]` / `[EXT]` / `[BRK]` for black-and-white printing."
         )
-
-    st.sidebar.markdown("---")
-    st.sidebar.subheader("Tactical Charts")
-    if st.sidebar.button("Start & Open fib.py"):
-        ok, msg = _launch_fib_if_needed()
-        st.session_state["fib_status"] = (ok, msg)
-
-    if "fib_status" in st.session_state:
-        ok, msg = st.session_state["fib_status"]
-        (st.sidebar.success if ok else st.sidebar.warning)(msg)
-
-    st.sidebar.link_button("Open fib.py Tab", FIB_URL, help=f"Opens {FIB_URL}")
 
     st.sidebar.markdown("---")
     st.sidebar.subheader("Cache & Config Actions")
