@@ -2,8 +2,9 @@
 trend_health.py — ETF Trend Health & Breadth Scorecard
 ------------------------------------------------------
 Computes a reusable diagnostic for each ETF sleeve using existing yfinance
-price series (plus optional High/Low DataFrames for exact Wilder ATR) and
-config.json metadata (pa_rule, profile, benchmark, duration_yrs, trend_health).
+price series (plus optional High/Low DataFrames for exact Wilder ATR,
+optional Volume DataFrame for OBV diagnostics) and config.json metadata
+(pa_rule, profile, benchmark, duration_yrs, trend_health).
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ class TrendHealthReport:
     breadth_signal: str
     alignment_signal: str
     atr_ext_50: Optional[float]
+    obv_signal: str
     notes: str
 
     def to_dict(self) -> Dict[str, Any]:
@@ -48,6 +50,7 @@ class TrendHealthReport:
             "Breadth": self.breadth_signal,
             "Credit/Rate": self.alignment_signal,
             "ATR Ext (50d)": "—" if self.atr_ext_50 is None else f"{self.atr_ext_50:+.2f}x",
+            "OBV": self.obv_signal,
             "Health Notes": self.notes,
         }
 
@@ -128,6 +131,86 @@ def compute_atr(
         return None
     val = float(atr.iloc[-1])
     return val if val > 0 else None
+
+
+def evaluate_obv(
+    ticker: str,
+    daily_close: pd.DataFrame,
+    daily_volume: Optional[pd.DataFrame] = None,
+    lookback: int = 20,
+) -> Dict[str, Any]:
+    """
+    Informational OBV slope & divergence diagnostic.
+    Returns signal in {"RISING", "FALLING", "BULL_DIV", "BEAR_DIV", "FLAT", "N/A"}.
+    """
+    if (
+        daily_close is None
+        or daily_volume is None
+        or daily_close.empty
+        or daily_volume.empty
+        or ticker not in daily_close.columns
+        or ticker not in daily_volume.columns
+    ):
+        return {"signal": "N/A", "roc_pct": None, "note": ""}
+
+    pair = pd.DataFrame(
+        {
+            "c": daily_close[ticker],
+            "v": daily_volume[ticker],
+        }
+    ).dropna()
+    if len(pair) < lookback + 10:
+        return {"signal": "N/A", "roc_pct": None, "note": ""}
+
+    delta = pair["c"].diff()
+    direction = np.where(delta > 0, 1.0, np.where(delta < 0, -1.0, 0.0))
+    obv = (direction * pair["v"].astype(float)).cumsum()
+    obv_s = pd.Series(obv, index=pair.index)
+
+    ema20 = obv_s.ewm(span=20, adjust=False).mean()
+    prev_obv = float(obv_s.iloc[-lookback - 1])
+    curr_obv = float(obv_s.iloc[-1])
+    curr_ema = float(ema20.iloc[-1])
+
+    prev_c = float(pair["c"].iloc[-lookback - 1])
+    curr_c = float(pair["c"].iloc[-1])
+    if prev_c == 0:
+        return {"signal": "N/A", "roc_pct": None, "note": ""}
+    price_chg_pct = ((curr_c - prev_c) / abs(prev_c)) * 100.0
+
+    denom = abs(prev_obv)
+    obv_roc_pct = ((curr_obv - prev_obv) / denom) * 100.0 if denom > 0 else 0.0
+    above_ema = curr_obv >= curr_ema
+
+    if price_chg_pct > 1.0 and obv_roc_pct < -3.0 and not above_ema:
+        return {
+            "signal": "BEAR_DIV",
+            "roc_pct": round(obv_roc_pct, 1),
+            "note": f"OBV bear div ({obv_roc_pct:+.1f}%)",
+        }
+    if price_chg_pct < -1.0 and obv_roc_pct > 3.0 and above_ema:
+        return {
+            "signal": "BULL_DIV",
+            "roc_pct": round(obv_roc_pct, 1),
+            "note": f"OBV bull div ({obv_roc_pct:+.1f}%)",
+        }
+    if above_ema and obv_roc_pct >= 0:
+        return {
+            "signal": "RISING",
+            "roc_pct": round(obv_roc_pct, 1),
+            "note": f"OBV rising ({obv_roc_pct:+.1f}%)",
+        }
+    if (not above_ema) and obv_roc_pct < 0:
+        return {
+            "signal": "FALLING",
+            "roc_pct": round(obv_roc_pct, 1),
+            "note": f"OBV falling ({obv_roc_pct:+.1f}%)",
+        }
+    return {
+        "signal": "FLAT",
+        "roc_pct": round(obv_roc_pct, 1),
+        "note": f"OBV flat ({obv_roc_pct:+.1f}%)",
+    }
 
 
 def evaluate_breadth_rsp_spy(daily_close: pd.DataFrame, lookback: int = 20) -> Dict[str, Any]:
@@ -259,6 +342,7 @@ def evaluate_trend_health(
     vix_risk_off: bool = False,
     daily_high: Optional[pd.DataFrame] = None,
     daily_low: Optional[pd.DataFrame] = None,
+    daily_volume: Optional[pd.DataFrame] = None,
     stretch_atr_threshold: float = 3.0,
 ) -> TrendHealthReport:
     """Evaluates a single ETF using config.json metadata and market internals."""
@@ -277,6 +361,7 @@ def evaluate_trend_health(
             breadth_signal="N/A",
             alignment_signal="N/A",
             atr_ext_50=None,
+            obv_signal="N/A",
             notes="Missing price history",
         )
 
@@ -292,6 +377,7 @@ def evaluate_trend_health(
             breadth_signal="N/A",
             alignment_signal="N/A",
             atr_ext_50=None,
+            obv_signal="N/A",
             notes="Insufficient bars",
         )
 
@@ -322,6 +408,7 @@ def evaluate_trend_health(
         if not np.isnan(sma50_val):
             atr_ext_50 = (curr_p - sma50_val) / atr
 
+    obv_info = evaluate_obv(t, daily_close, daily_volume, lookback=breadth_lookback)
     breadth = evaluate_breadth_rsp_spy(daily_close, lookback=breadth_lookback)
     align_sig, align_adj, notes = _alignment_check(
         t,
@@ -352,6 +439,7 @@ def evaluate_trend_health(
             breadth_signal="CASH",
             alignment_signal=align_sig,
             atr_ext_50=atr_ext_50,
+            obv_signal="—",
             notes="; ".join(notes) if notes else "NAV stable",
         )
 
@@ -411,6 +499,9 @@ def evaluate_trend_health(
     else:
         state = "HEALTHY"
 
+    if obv_info["note"] and sleeve_type in {"equity", "commodity"}:
+        notes.append(obv_info["note"])
+
     return TrendHealthReport(
         ticker=t,
         state=state,
@@ -421,6 +512,7 @@ def evaluate_trend_health(
         breadth_signal=breadth["signal"] if is_equity else "—",
         alignment_signal=align_sig,
         atr_ext_50=atr_ext_50,
+        obv_signal=obv_info["signal"] if sleeve_type in {"equity", "commodity"} else "—",
         notes="; ".join(notes) if notes else "Trend & internals aligned",
     )
 
@@ -437,6 +529,7 @@ def build_trend_health_df(
     vix_risk_off: bool = False,
     daily_high: Optional[pd.DataFrame] = None,
     daily_low: Optional[pd.DataFrame] = None,
+    daily_volume: Optional[pd.DataFrame] = None,
 ) -> pd.DataFrame:
     """Builds a scorecard DataFrame across all tickers in watchlist_universe."""
     rows = []
@@ -453,6 +546,7 @@ def build_trend_health_df(
             vix_risk_off=vix_risk_off,
             daily_high=daily_high,
             daily_low=daily_low,
+            daily_volume=daily_volume,
         )
         rows.append(report.to_dict())
     return pd.DataFrame(rows)
