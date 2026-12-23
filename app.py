@@ -5,7 +5,7 @@ Wired to mp_engine.py, trend_health.py, and the 10-ticker config.json
 (including JPST).
 Layout:
 1. U.S. Macro Market Gauges (Weekly 10-EMA)
-2. Credit Spreads & Fed Rate Monitor (^IRX, ^TNX)
+2. Credit Spreads & Fed Rate Monitor (^IRX, ^TNX) + read-only USD & 10Y trend note
 3. Unified 10-Tier Rotation Direction & Decision Table (single ticker table)
 """
 
@@ -13,6 +13,7 @@ import os
 
 import pandas as pd
 import streamlit as st
+import yfinance as yf
 
 import mp_engine as eng
 
@@ -64,6 +65,46 @@ WORKFLOW_GUIDE_MD = """
 - **Risk-Off Override:** Broad `RISK-OFF` parks deployable allocation in `SGOV` / `JPST` / `JAAA` and sets non-cash targets to **0%**.
 - **Exit Discipline:** Honor `0.786` invalidation, C-pivot breaks, and `BROKEN` + proxy `RISK-OFF` exits ahead of targets.
 """
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def _fetch_usd_yield_context():
+    """
+    Read-only context for US Dollar (DX-Y.NYB, fallback UUP) and 10Y Treasury Yield (^TNX).
+    Does not affect MP scoring, regime gates, or target weights.
+    """
+    def _series_summary(symbols, label, is_yield=False):
+        for sym in symbols:
+            try:
+                df = yf.download(
+                    tickers=sym,
+                    period="6mo",
+                    interval="1d",
+                    auto_adjust=True,
+                    progress=False,
+                    threads=False,
+                )
+                if df is None or df.empty:
+                    continue
+                if isinstance(df.columns, pd.MultiIndex):
+                    df.columns = df.columns.get_level_values(0)
+                s = df["Close"].dropna() if "Close" in df.columns else pd.Series(dtype=float)
+                if len(s) < 25:
+                    continue
+                last_val = float(s.iloc[-1])
+                ema20 = float(s.ewm(span=20, adjust=False).mean().iloc[-1])
+                chg_1m = float((s.iloc[-1] / s.iloc[-22] - 1.0) * 100.0) if len(s) >= 22 else 0.0
+                trend = "Firm / Above 20D" if last_val >= ema20 else "Soft / Below 20D"
+                if is_yield:
+                    return f"{label} ({sym}): {last_val:.2f}% ({trend}, 1M {chg_1m:+.2f} pts)"
+                return f"{label} ({sym}): {last_val:.2f} ({trend}, 1M {chg_1m:+.2f}%)"
+            except Exception:
+                continue
+        return f"{label}: unavailable"
+
+    usd_note = _series_summary(["DX-Y.NYB", "UUP"], "USD", is_yield=False)
+    tnx_note = _series_summary(["^TNX"], "10Y Yield", is_yield=True)
+    return usd_note, tnx_note
 
 
 def _persist_whipsaw_params(cfg, vix_thresh, lookback):
@@ -348,6 +389,12 @@ def main():
     r3.metric("CLO vs IG (JAAA/LQD)", f"{clo_vs_ig['ratio']}", clo_vs_ig["signal"])
     r4.metric("HY Credit (HYG/TLT)", f"{hyg_tlt['ratio']}", hyg_tlt["signal"])
     st.caption(rate_note)
+
+    usd_note, tnx_note = _fetch_usd_yield_context()
+    st.caption(
+        f"Context only (no gate impact): {usd_note} · {tnx_note} — "
+        "firm USD or rising 10Y yields can pressure equities and metals."
+    )
 
     st.markdown("---")
 
